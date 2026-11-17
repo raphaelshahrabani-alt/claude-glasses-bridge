@@ -498,6 +498,20 @@ class DoctorTest(unittest.TestCase):
         (self.root / "Desktop").mkdir()
         self.assertNotIn("doesn't exist", self.run_check(quick=True))
 
+    def test_the_doctor_says_how_often_it_was_unsure_of_you(self):
+        self.launcher.remember("voice", os.getpid())
+        folder = self.data / "transcripts"
+        folder.mkdir()
+        rows = [{"kind": "turn", "at": "2026-11-17T10:00:0%d" % n, "text": "x", "confidence": 0.9, "action": "go"} for n in range(8)]
+        (folder / "2026-11-17.jsonl").write_text("\n".join(json.dumps(r) for r in rows))
+        self.assertIn("✓ the speech-to-text was sure of 8 of your last 8 sentences", self.run_check(quick=True))
+        for n in range(4):
+            rows[n].update(confidence=0.4, action="asked to repeat")
+        (folder / "2026-11-17.jsonl").write_text("\n".join(json.dumps(r) for r in rows))
+        out = self.run_check(quick=True)
+        self.assertIn("✗ the speech-to-text wasn't sure of 4 of your last 8 sentences", out)
+        self.assertIn("run: glasses transcripts", out)
+
     def test_a_stale_voice_program(self):
         self.launcher.pid_file("voice").parent.mkdir(parents=True, exist_ok=True)
         self.launcher.pid_file("voice").write_text(json.dumps({"pid": os.getpid(), "started": 1.0}))

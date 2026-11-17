@@ -348,6 +348,17 @@ def check(launcher: Launcher, quick: bool = False, report: Report | None = None,
 
     check_phone(report, tailscale if tailscale is not None else tailscale_address(), reachable)
 
+    from hearing import recent_transcripts
+
+    heard = recent_transcripts(data / "transcripts", 20)
+    if len(heard) >= 5:
+        unsure = [r for r in heard if r.get("action") not in ("go", "confirmed")]
+        if len(unsure) * 4 >= len(heard):
+            report.bad(f"the speech-to-text wasn't sure of {len(unsure)} of your last {len(heard)} sentences",
+                       "run: glasses transcripts (it shows which, and how sure it was); a closer mic or less noise helps")
+        else:
+            report.ok(f"the speech-to-text was sure of {len(heard) - len(unsure)} of your last {len(heard)} sentences")
+
     report.heading("Recent calls (from voice.log)")
     log_file = data / "voice.log"
     stats = parse_voice_log(log_file.read_text(encoding="utf-8", errors="replace") if log_file.exists() else "")

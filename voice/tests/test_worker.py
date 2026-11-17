@@ -89,6 +89,45 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.05)
         self.assertEqual(self.spoken, ["Your inbox: two emails need you."])
 
+    async def with_hearing(self):
+        from hearing import Hearing
+
+        await self.session.aclose()
+        hearing = Hearing(self.dir / "transcripts")
+        self.session = AgentSession(
+            llm=worker.ClaudeCodeLLM(self.brain, hearing=hearing),
+            turn_handling={"preemptive_generation": {"enabled": False}},
+        )
+        await self.session.start(Agent(instructions="unused"))
+        return hearing
+
+    async def test_an_unsure_transcript_is_read_back_and_not_acted_on(self):
+        hearing = await self.with_hearing()
+        hearing.record("check my email please", 0.52, "en")
+        result = await self.session.run(user_input="check my email please")
+        said = [r.strip() for r in self.replies(result)]
+        self.assertEqual(said, ["I want to be sure I heard that right. Did you say: check my email please?"])
+        self.assertEqual(self.spoken, [])  # nothing was sent to Claude Code
+        hearing.record("yes", 0.95, "en")
+        result = await self.session.run(user_input="yes")
+        self.assertEqual([r.strip() for r in self.replies(result)], ["Checking your inbox."])  # now the original request runs
+
+    async def test_garbage_asks_to_repeat_and_noise_is_ignored(self):
+        hearing = await self.with_hearing()
+        hearing.record("uh the check mail ax count tent", 0.40, "en")
+        result = await self.session.run(user_input="uh the check mail ax count tent")
+        self.assertIn("?", self.replies(result)[0])
+        self.assertNotIn("Did you say", self.replies(result)[0])
+        hearing.record("the", 0.2, "en")
+        result = await self.session.run(user_input="the")
+        self.assertEqual(self.replies(result), [])
+
+    async def test_a_clear_transcript_goes_straight_through(self):
+        hearing = await self.with_hearing()
+        hearing.record("hello", 0.98, "en")
+        result = await self.session.run(user_input="hello")
+        self.assertEqual([r.strip() for r in self.replies(result)], ["Hi there."])
+
     def test_models(self):
         keys = ["GLASSES_MODEL", "GLASSES_WORK_MODEL", "GLASSES_TALK", "GLASSES_TALK_MODEL", "GLASSES_WORK_EFFORT"]
         saved = {k: os.environ.pop(k, None) for k in keys}
@@ -158,3 +197,23 @@ print("ERRORS:", errors)
         out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120,
                              env={**os.environ, "GLASSES_DATA_DIR": tempfile.mkdtemp()})
         self.assertIn("ERRORS: []", out.stdout, out.stderr[-800:])
+
+
+@unittest.skipIf(worker is None, "livekit-agents is not installed")
+class RewordingInLiveKitTest(unittest.TestCase):
+    def test_the_rewording_works_inside_livekits_own_text_pipeline(self):
+        from livekit.agents.voice.transcription.text_transforms import _apply_text_transforms
+
+        async def source():
+            for piece in ["**Done.** I changed C:\\Users\\me\\kiosk\\notes", ".txt and it cost $1.2M. ", "Want the details? "]:
+                yield piece
+
+        async def run():
+            stream = _apply_text_transforms(source(), ["filter_markdown", "filter_emoji", worker.speakable_stream])
+            return "".join([piece async for piece in stream])
+
+        spoken = asyncio.run(run())
+        self.assertIn("the file notes dot txt", spoken)
+        self.assertIn("1.2 million dollars", spoken)
+        self.assertNotIn("*", spoken)
+        self.assertNotIn("C:", spoken)

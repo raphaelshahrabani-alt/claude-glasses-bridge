@@ -26,6 +26,7 @@ USAGE = """glasses: your Meta glasses assistant, on this PC
   glasses profile             tell it who you are and about your businesses (it asks questions)
   glasses logs [voice|console|gateway] [lines]  the end of a log (console shows start-up errors)
   glasses logs problems [lines]  only the warnings and errors, one short line each
+  glasses transcripts [n]     what it heard you say, how sure it was, and what it did about it
   glasses autostart on|off    keep it always on: start at sign-in, restart it if it stops, never sleep
 """
 
@@ -209,6 +210,12 @@ def main(argv: list[str]) -> int:
             print("".join(log.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)[-count:]))
         except OSError:
             print(f"No log yet at {log}")
+        return 0
+    if command == "transcripts":
+        from hearing import recent_transcripts, render_transcripts
+
+        count = int(rest[0]) if rest and rest[0].isdigit() else 30
+        print(render_transcripts(recent_transcripts(launcher.data_dir / "transcripts", count)))
         return 0
     if command == "autostart":
         return autostart(rest[:1] == ["on"])

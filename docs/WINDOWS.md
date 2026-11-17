@@ -238,6 +238,12 @@ reach the PC, and runs a short live test. Anything wrong gets a ✗ and the fix.
      blocked" (the PC was too busy to keep up), or errors from LiveKit.
   3. While on a call, open Task Manager (Ctrl+Shift+Esc) and look at CPU and Memory. Near 100% means the
      PC is the bottleneck. If the PC is on Wi-Fi, a network cable helps a lot.
+- **It mishears you, or acts on something you didn't say:** `glasses transcripts` lists what it heard,
+  how sure the speech-to-text was (1.00 is certain), and what it did. A `!` marks a sentence it didn't act
+  on straight away: below about 0.6 it reads the sentence back and asks "Did you say...?", much lower it
+  asks you to repeat, and a short burst of noise is ignored. To change how strict it is, set
+  `GLASSES_MIN_CONFIDENCE` (for example `0.5`, in `%USERPROFILE%\.claude-glasses-bridge\voice.env`).
+  `glasses doctor` also says how often it was unsure of your last 20 sentences.
 - **Calls connect but it never answers:** `glasses logs`, and `glasses doctor`.
 - **Browser control doesn't work:** Chrome must be open, with the Claude extension signed in.
   Claude Code's Chrome control works on regular Windows, but **not** inside WSL, so don't run this

@@ -50,6 +50,8 @@ for _plugin in ("deepgram", "elevenlabs"):
 from brain import Brain, BrainConfig  # noqa: E402
 from claude_lane import LaneConfig  # noqa: E402
 from folders import real_folder  # noqa: E402
+from hearing import Hearing, timing_line  # noqa: E402
+from speech import speakable_stream  # noqa: E402
 
 log = logging.getLogger("glasses.voice")
 
@@ -214,7 +216,10 @@ def make_stt(terms: list[str]):
 
         # Without a profile there are no names to listen for; passing None (rather than leaving it out) crashes.
         extra = {"keyterm": terms} if terms else {}
-        return deepgram.STT(model="nova-3", language=language, **extra)
+        # smart_format writes numbers, money and addresses the way they are written ("bill@acme.com", "$1,200"),
+        # which is what Claude needs; without it they arrive as "bill at acme dot com" and "twelve hundred dollars".
+        return deepgram.STT(model="nova-3", language=language, smart_format=True,
+                            endpointing_ms=int(os.environ.get("GLASSES_ENDPOINTING_MS", "25")), **extra)
     return os.environ.get("GLASSES_STT", f"deepgram/nova-3:{language}")
 
 
@@ -352,10 +357,11 @@ def last_user_text(chat_ctx: llm.ChatContext) -> str:
 class ClaudeCodeLLM(llm.LLM):
     """Plugs the brain into LiveKit where a language model would go."""
 
-    def __init__(self, brain: Brain, look=None) -> None:
+    def __init__(self, brain: Brain, look=None, hearing: Hearing | None = None) -> None:
         super().__init__()
         self.brain = brain
         self.look = look
+        self.hearing = hearing
 
     @property
     def model(self) -> str:
@@ -381,6 +387,19 @@ class ClaudeCodeStream(llm.LLMStream):
         brain_llm: ClaudeCodeLLM = self._llm  # type: ignore[assignment]
         words = last_user_text(self._chat_ctx)
         chunk_id = f"claude-{uuid.uuid4().hex[:12]}"
+        if brain_llm.hearing is not None:
+            # A sentence the speech-to-text isn't sure of is never acted on silently.
+            verdict = brain_llm.hearing.verdict(words)
+            if verdict.action == "ignore":
+                return
+            if verdict.action == "say":
+                brain_llm.brain.calls.say("You (not clear)", words)
+                brain_llm.brain.calls.say("Claude", verdict.say)
+                self._event_ch.send_nowait(
+                    llm.ChatChunk(id=chunk_id, delta=llm.ChoiceDelta(role="assistant", content=verdict.say))
+                )
+                return
+            words = verdict.text or words
         try:
             async for piece in brain_llm.brain.handle(words, look=brain_llm.look):
                 self._event_ch.send_nowait(
@@ -396,6 +415,23 @@ class ClaudeCodeStream(llm.LLMStream):
                     delta=llm.ChoiceDelta(role="assistant", content="Sorry, something went wrong on my end."),
                 )
             )
+
+
+class VoiceAgent(Agent):
+    """The agent for a call. It only adds one thing: every transcript the speech-to-text produces, with how sure it
+    was, goes through Hearing on its way."""
+
+    def __init__(self, hearing: Hearing) -> None:
+        super().__init__(instructions="Answers come from Claude Code.")
+        self.hearing = hearing
+
+    async def stt_node(self, audio, model_settings):
+        async for event in Agent.default.stt_node(self, audio, model_settings):
+            try:
+                self.hearing.on_event(event)
+            except Exception:
+                log.exception("could not record a transcript")
+            yield event
 
 
 server = AgentServer(
@@ -425,11 +461,14 @@ async def run_call(ctx: JobContext) -> None:
     brain = Brain(brain_config(persona))
     starting = asyncio.create_task(brain.start())
     camera = Camera(ctx.room)
+    hearing = Hearing(DATA_DIR / "transcripts", min_confidence=float(os.environ.get("GLASSES_MIN_CONFIDENCE", "0.6")))
 
     session = AgentSession(
         stt=make_stt(terms),
         tts=make_tts(),
-        llm=ClaudeCodeLLM(brain, look=camera.look),
+        llm=ClaudeCodeLLM(brain, look=camera.look, hearing=hearing),
+        # Reword paths, links, code names and symbols so the voice doesn't mumble through them.
+        tts_text_transforms=["filter_markdown", "filter_emoji", speakable_stream],
         # Guessing ahead would send half-finished sentences to Claude Code.
         turn_handling={"preemptive_generation": {"enabled": False}},
         stt_context_options={"keyterms": terms},
@@ -461,13 +500,20 @@ async def run_call(ctx: JobContext) -> None:
             except Exception:
                 log.exception("could not say that I can't hear")
 
+    @session.on("conversation_item_added")
+    def _on_item(event) -> None:
+        item = event.item
+        line = timing_line(getattr(item, "role", ""), getattr(item, "metrics", None))
+        if line:
+            log.info(line)
+
     @session.on("close")
     def _on_close(event) -> None:
         log.info("call closed: %s", getattr(event, "reason", ""))
 
     ctx.add_shutdown_callback(brain.close)
     log.info("call started in room %s", ctx.room.name)
-    await session.start(agent=Agent(instructions="Answers come from Claude Code."), room=ctx.room)
+    await session.start(agent=VoiceAgent(hearing), room=ctx.room)
     session.say(f"Hey {name}, I'm here." if name else "Hey, I'm here.")
 
     try:
