@@ -217,3 +217,18 @@ class RewordingInLiveKitTest(unittest.TestCase):
         self.assertIn("1.2 million dollars", spoken)
         self.assertNotIn("*", spoken)
         self.assertNotIn("C:", spoken)
+
+
+@unittest.skipIf(worker is None, "livekit-agents is not installed")
+class SessionSettingsTest(unittest.IsolatedAsyncioTestCase):
+    async def test_the_noise_settings_are_accepted_by_livekits_session(self):
+        from livekit.agents import inference
+
+        session = AgentSession(
+            vad=inference.VAD(model="silero", activation_threshold=0.7),
+            turn_handling={"preemptive_generation": {"enabled": False}, "interruption": {"min_words": 1}},
+            tts_text_transforms=["filter_markdown", "filter_emoji", worker.speakable_stream],
+        )
+        self.assertEqual(session.options.turn_handling["interruption"]["min_words"], 1)
+        self.assertTrue(callable(session.commit_user_turn))  # what the stuck-turn watchdog calls
+        await session.aclose()

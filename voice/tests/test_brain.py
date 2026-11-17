@@ -3,6 +3,7 @@
 Run: python -m unittest discover -s voice/tests
 """
 import asyncio
+from types import SimpleNamespace
 import json
 import os
 import sys
@@ -14,7 +15,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
-from brain import ACKS, API_ERRORS, WORK_HINTS, Brain, BrainConfig, CallLog, wants_look, yes_no  # noqa: E402
+from brain import ACKS, API_ERRORS, LOOK_FAILED, WORK_HINTS, Brain, BrainConfig, CallLog, wants_look, yes_no  # noqa: E402
 from claude_lane import LaneConfig, Permission  # noqa: E402
 
 FAKE = str(HERE / "fake_claude.py")
@@ -200,9 +201,45 @@ class BrainTest(BrainBase):
         async def no_picture():
             return None
 
+        before = len(self.fake_log("user"))
         reply = await self.ask(brain, "what am I looking at", no_picture)
-        self.assertEqual(reply, "Let me look. I can't see anything.")
-        self.assertIn("camera didn't send a picture", self.fake_log("user")[-1]["value"])
+        self.assertEqual(reply, "Let me look. " + LOOK_FAILED)  # said at once, without troubling a model
+        self.assertEqual(len(self.fake_log("user")), before)
+
+    async def test_the_quick_voice_sees_the_picture_first_and_the_work_model_gets_it_when_it_matters(self):
+        brain = await self.brain(talk=LaneConfig(cwd=str(self.dir), claude=FAKE, model="haiku", talk_only=True))
+        pictures = []
+
+        async def look():
+            pictures.append(1)
+            return SimpleNamespace(b64="aGVsbG8=", note="The picture is blurry. Say so if it stops you answering well; don't guess.")
+
+        reply = await self.ask(brain, "look at this mystery", look)
+        self.assertEqual(reply, "Let me look. That looks like a red mug.")  # one fast answer from the quick voice
+        sent = self.fake_log("user")[-1]["value"]
+        self.assertEqual(sent[0]["type"], "image")
+        self.assertIn("blurry", sent[1]["text"])  # the warning about a poor picture goes along
+        reply = await self.ask(brain, "look at the fine print", look)
+        self.assertEqual(reply, "Let me look. On it. The sign says open until nine.")  # handed on, picture and all
+        self.assertEqual(len(pictures), 2)
+
+    async def test_the_quick_voice_can_ask_for_the_camera_itself(self):
+        brain = await self.brain(talk=LaneConfig(cwd=str(self.dir), claude=FAKE, model="haiku", talk_only=True))
+        taken = []
+
+        async def look():
+            taken.append(1)
+            return "aGVsbG8="
+
+        reply = await self.ask(brain, "this mystery object is odd", look)  # no look phrase, but it is about something shown
+        self.assertEqual(reply, "Let me see. That looks like a red mug.")
+        self.assertEqual(len(taken), 1)
+        # and if the camera gives nothing, it says so instead of guessing
+        async def none():
+            return None
+
+        reply = await self.ask(brain, "this mystery object is odd", none)
+        self.assertEqual(reply, "Let me see. " + LOOK_FAILED)
 
     async def test_writes_the_call_down(self):
         brain = await self.brain()
@@ -357,9 +394,12 @@ class WordsTest(unittest.TestCase):
             self.assertFalse(WORK_HINTS.search(words), words)
 
     def test_look(self):
-        for words in ["look at this", "What am I looking at?", "can you read this", "what's this"]:
+        for words in ["look at this", "What am I looking at?", "can you read this", "what's this", "what are these",
+                      "who is that", "translate this sign", "describe the menu", "how much is that", "is this ripe",
+                      "what kind of plant is this", "what color is that", "identify this", "read the label"]:
             self.assertTrue(wants_look(words), words)
-        for words in ["I see", "let's see what's next", "check my email"]:
+        for words in ["I see", "let's see what's next", "check my email", "what is the capital of France",
+                      "is this working", "how much is a flight to Paris", "read it back to me", "what time is it"]:
             self.assertFalse(wants_look(words), words)
 
     def test_work_model_flags(self):

@@ -938,6 +938,38 @@ class LogSummaryTest(unittest.TestCase):
         self.assertIn("glasses logs problems", glasses_cli.USAGE)
 
 
+class LastLookTest(unittest.TestCase):
+    def test_it_says_when_there_is_no_picture_yet(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            real = os.environ.get("GLASSES_DATA_DIR")
+            os.environ["GLASSES_DATA_DIR"] = tmp
+            try:
+                out = io.StringIO()
+                real_stdout, sys.stdout = sys.stdout, out
+                try:
+                    self.assertEqual(glasses_cli.main(["lastlook"]), 1)
+                finally:
+                    sys.stdout = real_stdout
+                self.assertIn("hasn't sent a picture yet", out.getvalue())
+                (Path(tmp) / "camera").mkdir()
+                (Path(tmp) / "camera" / "last.jpg").write_bytes(b"x")
+                out = io.StringIO()
+                sys.stdout = out
+                try:
+                    self.assertEqual(glasses_cli.main(["lastlook"]), 0)
+                finally:
+                    sys.stdout = real_stdout
+                self.assertIn("last.jpg", out.getvalue())
+            finally:
+                if real is None:
+                    os.environ.pop("GLASSES_DATA_DIR", None)
+                else:
+                    os.environ["GLASSES_DATA_DIR"] = real
+
+    def test_the_command_is_listed(self):
+        self.assertIn("glasses lastlook", glasses_cli.USAGE)
+
+
 class LiveKitTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

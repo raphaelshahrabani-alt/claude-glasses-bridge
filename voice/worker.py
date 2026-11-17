@@ -35,13 +35,14 @@ from livekit.agents import (  # noqa: E402
     APIConnectOptions,
     JobContext,
     cli,
+    inference,
     llm,
 )
 
 # LiveKit only lets plugins be loaded on the main thread, and on Windows every call runs in a thread. So load
 # them here, as the program starts, never when a call first needs one ("Plugins must be registered on the
 # main thread" ended every call on Windows the moment it began).
-for _plugin in ("deepgram", "elevenlabs"):
+for _plugin in ("deepgram", "elevenlabs", "noise_cancellation"):
     try:
         importlib.import_module(f"livekit.plugins.{_plugin}")
     except ImportError:
@@ -51,6 +52,8 @@ from brain import Brain, BrainConfig  # noqa: E402
 from claude_lane import LaneConfig  # noqa: E402
 from folders import real_folder  # noqa: E402
 from hearing import Hearing, timing_line  # noqa: E402
+from vision import Looker  # noqa: E402
+from noise import TICK_S, TurnWatchdog, noise_setting, room_options, vad_threshold  # noqa: E402
 from speech import speakable_stream  # noqa: E402
 
 log = logging.getLogger("glasses.voice")
@@ -62,8 +65,10 @@ FINISH_AFTER_HANGUP_S = float(os.environ.get("GLASSES_FINISH_AFTER_HANGUP_S", "6
 # Camera on demand: the phone only streams the glasses camera while asked to
 # (VisionClaw's "vc.camera" text-stream topic), so the capture light is on for
 # a few seconds, not the whole call.
-CAMERA_WAKE_S = 12
-CAMERA_SETTLE_S = 0.8
+CAMERA_WAKE_S = float(os.environ.get("GLASSES_CAMERA_WAKE_S", "12"))
+CAMERA_SETTLE_S = float(os.environ.get("GLASSES_CAMERA_SETTLE_S", "1.2"))
+# After a look the camera stays on this long, so a follow-up ("and the one on the left?") is instant. 0 = off at once.
+CAMERA_KEEP_S = float(os.environ.get("GLASSES_CAMERA_KEEP_S", "15"))
 
 
 def setup_logging() -> None:
@@ -206,6 +211,7 @@ def brain_config(persona: str) -> BrainConfig:
         finish_after_hangup_s=FINISH_AFTER_HANGUP_S,
         resume_minutes=float(os.environ.get("GLASSES_RESUME_MINUTES", "30")),
         warm_up=os.environ.get("GLASSES_WARM_UP", "1") != "0",
+        look_quick=os.environ.get("GLASSES_LOOK_QUICK", "1") != "0",
     )
 
 
@@ -260,14 +266,14 @@ def make_tts():
 
 
 class Camera:
-    """Keeps the latest frame of the glasses camera, waking it when asked to look."""
+    """Collects the frames the phone sends from the glasses camera, and takes a look when asked (see vision.py)."""
 
     def __init__(self, room: rtc.Room) -> None:
         self.room = room
-        self.frame: rtc.VideoFrame | None = None
-        self.rotation = 0
-        self.arrived_at = 0.0
         self._readers: dict[str, asyncio.Task[None]] = {}
+        self.looker = Looker(send=self._command, to_image=self._to_image, has_track=lambda: bool(self._readers),
+                             wake_s=CAMERA_WAKE_S, settle_s=CAMERA_SETTLE_S, keep_s=CAMERA_KEEP_S,
+                             directory=DATA_DIR / "camera")
 
         @room.on("track_subscribed")
         def _on_track(track: rtc.Track, *_: object) -> None:
@@ -286,54 +292,28 @@ class Camera:
             stream = rtc.VideoStream(track)
             try:
                 async for event in stream:
-                    self.frame = event.frame
-                    self.rotation = getattr(event, "rotation", 0) or 0
-                    self.arrived_at = time.time()
+                    self.looker.add(event.frame, getattr(event, "rotation", 0) or 0)
             finally:
                 self._readers.pop(track.sid, None)
                 await stream.aclose()
 
         self._readers[track.sid] = asyncio.create_task(read())
 
-    def _encode(self) -> str | None:
+    @staticmethod
+    def _to_image(frame: rtc.VideoFrame):
         from PIL import Image
 
-        frame = self.frame
-        if frame is None:
-            return None
         rgba = frame.convert(rtc.VideoBufferType.RGBA)
-        img = Image.frombuffer("RGBA", (rgba.width, rgba.height), bytes(rgba.data)).convert("RGB")
-        rotation = int(self.rotation) % 360 if isinstance(self.rotation, int) else 0
-        if rotation:
-            img = img.rotate(-rotation, expand=True)
-        img.thumbnail((1280, 1280))
-        buf = io.BytesIO()
-        img.save(buf, "JPEG", quality=80)
-        return base64.b64encode(buf.getvalue()).decode()
+        return Image.frombuffer("RGBA", (rgba.width, rgba.height), bytes(rgba.data)).convert("RGB")
 
     async def _command(self, on: bool) -> None:
-        try:
-            await self.room.local_participant.send_text("on" if on else "off", topic="vc.camera")
-        except Exception:
-            log.exception("camera %s request failed", "on" if on else "off")
+        await self.room.local_participant.send_text("on" if on else "off", topic="vc.camera")
 
-    async def look(self) -> str | None:
-        if self.frame is not None and time.time() - self.arrived_at < 2:
-            return self._encode()
-        asked_at = time.time()
-        await self._command(True)
-        try:
-            deadline = time.monotonic() + CAMERA_WAKE_S
-            while time.monotonic() < deadline:
-                if self.frame is not None and self.arrived_at > asked_at:
-                    # The first frames after waking are often dark while exposure settles.
-                    await asyncio.sleep(CAMERA_SETTLE_S)
-                    return self._encode()
-                await asyncio.sleep(0.2)
-            log.warning("the camera did not wake within %ss", CAMERA_WAKE_S)
-            return None
-        finally:
-            await self._command(False)
+    async def look(self):
+        return await self.looker.look()
+
+    async def close(self) -> None:
+        await self.looker.close()
 
 
 def hearing_notice(event) -> str | None:
@@ -463,17 +443,48 @@ async def run_call(ctx: JobContext) -> None:
     camera = Camera(ctx.room)
     hearing = Hearing(DATA_DIR / "transcripts", min_confidence=float(os.environ.get("GLASSES_MIN_CONFIDENCE", "0.6")))
 
+    threshold = vad_threshold()
+    quieter = {"vad": inference.VAD(model="silero", activation_threshold=threshold)} if threshold else {}
     session = AgentSession(
         stt=make_stt(terms),
         tts=make_tts(),
         llm=ClaudeCodeLLM(brain, look=camera.look, hearing=hearing),
         # Reword paths, links, code names and symbols so the voice doesn't mumble through them.
         tts_text_transforms=["filter_markdown", "filter_emoji", speakable_stream],
-        # Guessing ahead would send half-finished sentences to Claude Code.
-        turn_handling={"preemptive_generation": {"enabled": False}},
+        # Guessing ahead would send half-finished sentences to Claude Code. A sound that isn't a word
+        # (a cough, a glass, music) doesn't interrupt the agent: it takes at least one real word.
+        turn_handling={"preemptive_generation": {"enabled": False}, "interruption": {"min_words": 1}},
         stt_context_options={"keyterms": terms},
         user_away_timeout=None,
+        **quieter,
     )
+
+    def commit_turn() -> None:
+        future = session.commit_user_turn()
+        future.add_done_callback(lambda f: f.cancelled() or f.exception())  # nobody awaits it; don't warn
+
+    # In a loud place the voice detector never sees you stop, so the turn would never end.
+    watchdog = TurnWatchdog(commit_turn)
+
+    @session.on("user_state_changed")
+    def _on_user_state(event) -> None:
+        watchdog.on_state(event.new_state)
+
+    @session.on("user_input_transcribed")
+    def _on_words(event) -> None:
+        watchdog.on_words(event.transcript)
+
+    async def watch_turns() -> None:
+        while True:
+            await asyncio.sleep(TICK_S)
+            watchdog.tick()
+
+    watching = asyncio.create_task(watch_turns())
+
+    async def stop_watching() -> None:
+        watching.cancel()
+
+    ctx.add_shutdown_callback(stop_watching)
     brain.speak = lambda text: session.say(text)
 
     told_deaf = False
@@ -512,8 +523,12 @@ async def run_call(ctx: JobContext) -> None:
         log.info("call closed: %s", getattr(event, "reason", ""))
 
     ctx.add_shutdown_callback(brain.close)
+    ctx.add_shutdown_callback(camera.close)
     log.info("call started in room %s", ctx.room.name)
-    await session.start(agent=VoiceAgent(hearing), room=ctx.room)
+    cleaning = room_options(noise_setting())
+    if cleaning is not None:
+        log.info("noise cancellation is on (%s)", noise_setting())
+    await session.start(agent=VoiceAgent(hearing), room=ctx.room, **({"room_options": cleaning} if cleaning else {}))
     session.say(f"Hey {name}, I'm here." if name else "Hey, I'm here.")
 
     try:

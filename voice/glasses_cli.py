@@ -27,6 +27,8 @@ USAGE = """glasses: your Meta glasses assistant, on this PC
   glasses logs [voice|console|gateway] [lines]  the end of a log (console shows start-up errors)
   glasses logs problems [lines]  only the warnings and errors, one short line each
   glasses transcripts [n]     what it heard you say, how sure it was, and what it did about it
+  glasses noise [off|nc|bvc]  clean up the audio in a noisy place (LiveKit may bill for nc and bvc)
+  glasses lastlook            open the last picture the glasses camera sent, to see what Claude saw
   glasses autostart on|off    keep it always on: start at sign-in, restart it if it stops, never sleep
 """
 
@@ -86,6 +88,49 @@ def autostart(on: bool, say=print, windows: bool | None = None, run=subprocess.r
     say("Also set: never sleep while plugged in (the screen can still turn off).")
     say("To also come back after a restart with nobody there, turn on automatic sign-in:")
     say("press Windows+R, type  netplwiz,  untick 'Users must enter a user name and password'.")
+    return 0
+
+
+NOISE_HELP = {
+    "off": "no noise cancellation (the default)",
+    "nc": "noise cancellation: removes background noise (a LiveKit Cloud feature that LiveKit may bill for)",
+    "bvc": "voice isolation: also removes other people's voices, for a crowded bar (a LiveKit Cloud feature that LiveKit bills for)",
+}
+
+
+def noise_command(args: list[str], launcher: Launcher, run=subprocess.run, say=print) -> int:
+    """`glasses noise [off|nc|bvc]`: show or change the noise cancellation setting."""
+    import envfile
+    from noise import SETTINGS, noise_setting
+
+    env_file = launcher.data_dir / "voice.env"
+    current = noise_setting(envfile.read(env_file))
+    if not args:
+        say(f"Noise cancellation is: {current}, {NOISE_HELP[current]}.")
+        say("Change it with: glasses noise off | nc | bvc")
+        say("Separately from this, a turn that background noise keeps open is always ended for you after a few seconds.")
+        return 0
+    choice = args[0].lower()
+    if choice not in SETTINGS:
+        say(f"I don't know '{args[0]}'. Use: glasses noise off | nc | bvc")
+        return 1
+    if choice != "off":
+        python = venv_python(launcher.data_dir)
+        if not python.exists():
+            say("The voice program isn't installed yet. Run: glasses setup")
+            return 1
+        have = run([str(python), "-c", "import livekit.plugins.noise_cancellation"], capture_output=True, text=True)
+        if have.returncode != 0:
+            say("Installing the noise cancellation part (about 75 MB, once)...")
+            got = run([str(python), "-m", "pip", "install", "--quiet", "livekit-plugins-noise-cancellation>=0.3,<0.4"],
+                      capture_output=True, text=True)
+            if got.returncode != 0:
+                say("It didn't install: " + ((got.stderr or got.stdout or "").strip().splitlines() or ["no reason given"])[-1])
+                return 1
+    launcher.data_dir.mkdir(parents=True, exist_ok=True)
+    envfile.set_value(env_file, "GLASSES_NOISE", choice)
+    say(f"Noise cancellation is now: {choice}, {NOISE_HELP[choice]}.")
+    say("Restart so it takes effect: glasses stop, then glasses start")
     return 0
 
 
@@ -211,6 +256,17 @@ def main(argv: list[str]) -> int:
         except OSError:
             print(f"No log yet at {log}")
         return 0
+    if command == "lastlook":
+        picture = launcher.data_dir / "camera" / "last.jpg"
+        if not picture.exists():
+            print("The camera hasn't sent a picture yet. Ask it to look at something, then run this again.")
+            return 1
+        print(f"The last picture the glasses camera sent (this is what Claude saw): {picture}")
+        if os.name == "nt":
+            os.startfile(str(picture))  # type: ignore[attr-defined]
+        return 0
+    if command == "noise":
+        return noise_command(rest, launcher)
     if command == "transcripts":
         from hearing import recent_transcripts, render_transcripts
 

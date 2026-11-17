@@ -42,10 +42,19 @@ YES = re.compile(
 NO = re.compile(r"^\W*(?:no|nope|nah|don'?t|do not|deny|negative|stop|cancel|wait)\b", re.I)
 LOOK = re.compile(
     r"\b(?:look(?:ing)? at|take a look|have a look|what am i looking at|what do you see|can you see|do you see"
-    r"|what(?:'s| is) (?:this|that)\b|read (?:this|that|it)\b|what does (?:this|that|it) say|in front of me"
+    r"|what(?:'s| is| are) (?:this|that|these|those)\b|who(?:'s| is) (?:this|that)\b"
+    r"|what (?:\w+ ){1,4}(?:is|are) (?:this|that|these|those)\b"
+    r"|read (?:this|that)\b|what does (?:this|that|it) say|in front of me"
+    r"|(?:read|translate|describe|identify|scan|inspect) (?:this|that|these|those|the (?:sign|menu|label|screen|text|page"
+    r"|document|receipt|price|box|package|bottle|can|poster|board|plate|number|sticker|code)s?)\b"
+    r"|how much (?:is|are|does|do) (?:this|that|these|those)\b"
+    r"|is (?:this|that) (?:a|an|the|real|fake|safe|good|expensive|cheap|ripe|expired|worth|legit)\b"
+    r"|what (?:color|colour|kind|type|brand|model|size|flavou?r) (?:is|of) (?:this|that|it)\b"
     r"|on my screen|take a (?:picture|photo)|check this out|look here|see this|see that)",
     re.I,
 )
+LOOK_FAILED = ("I couldn't get a picture from the glasses. Check that they're connected and that Vision Claw is "
+               "open on your phone, then ask me again.")
 
 # Requests that are obviously real work skip the quick voice: no tools, and
 # not the model to trust with anything current or important.
@@ -62,6 +71,7 @@ WORK_HINTS = re.compile(
 
 ACKS = ["On it.", "Let me check.", "One sec.", "Okay, looking into it."]
 HANDOFF = "[work]"
+LOOKMARK = "[look]"  # the quick voice asks for the camera: it can tell the user wants to show something
 WARM_UP = "(Automatic warm-up at the start of a call, not from the user. Reply with just: ok)"
 STILL = ["Still on it.", "Still working on that.", "Still going, almost there I hope."]
 
@@ -130,6 +140,8 @@ class BrainConfig:
     talk_decide_s: float = 4.0
     # Send each new line a tiny first message, so the user's first question finds it warm.
     warm_up: bool = False
+    # A picture goes to the quick voice first (fast); it hands the picture on to the work model when it matters.
+    look_quick: bool = True
 
 
 @dataclass
@@ -499,14 +511,24 @@ class Brain:
             return
 
         image = None
+        note = ""
         looked = False
         if look and wants_look(words):
             looked = True
             yield "Let me look. "
-            try:
-                image = await look()
-            except Exception:
-                log.exception("could not get a picture from the camera")
+            image, note = await self._take_a_look(look)
+            if image is None:
+                self._remember("user", words, "")
+                self._remember("assistant", LOOK_FAILED, "")
+                self.calls.say("Claude", LOOK_FAILED)
+                yield LOOK_FAILED
+                return
+            if self.config.look_quick and self.config.talk is not None:
+                talk = await self._free_talk()
+                if talk is not None:
+                    async for piece in self._through_talk(talk, words, image=image, note=note, looked=True):
+                        yield piece
+                    return
 
         if not looked and self.config.talk is not None and WORK_HINTS.search(words):
             # Straight to the work model; "on it" doesn't need a model to say it.
@@ -528,16 +550,29 @@ class Brain:
         if not looked:
             talk = await self._free_talk()
             if talk is not None:
-                async for piece in self._through_talk(talk, words):
+                async for piece in self._through_talk(talk, words, look=look):
                     yield piece
                 return
 
-        begun = await self._begin_work(words, image, looked)
+        begun = await self._begin_work(words, image, looked, note=note)
         if isinstance(begun, str):
             yield begun
             return
         async for piece in self._follow(begun):
             yield piece
+
+    async def _take_a_look(self, look: Callable[[], Awaitable[Any]]) -> tuple[str | None, str]:
+        """(the picture as base64, a warning about it if it is poor), or (None, "") if there is none."""
+        try:
+            got = await look()
+        except Exception:
+            log.exception("could not get a picture from the camera")
+            return None, ""
+        if got is None:
+            return None, ""
+        if isinstance(got, str):
+            return got, ""
+        return getattr(got, "b64", None), getattr(got, "note", "") or ""
 
     async def _follow(self, runner: Runner) -> AsyncIterator[str]:
         try:
@@ -547,7 +582,7 @@ class Brain:
             runner.detach()
 
     async def _begin_work(
-        self, words: str, image: str | None, looked: bool, user_entry: int | None = None
+        self, words: str, image: str | None, looked: bool, user_entry: int | None = None, note: str = ""
     ) -> "Runner | str":
         """Send a request to a work line. Returns its Runner, or what to say if that failed.
         user_entry is where the user's words already are in the history (handed over by
@@ -561,7 +596,7 @@ class Brain:
             return reply
         turn = None
         for attempt in range(2):
-            content = self._compose(lane, words, image, looked, until=user_entry, acked=user_entry is not None)
+            content = self._compose(lane, words, image, looked, until=user_entry, acked=user_entry is not None, note=note)
             try:
                 turn = await lane.ask(content, words)
                 break
@@ -587,17 +622,22 @@ class Brain:
         self._keep_a_spare()
         return runner
 
-    async def _through_talk(self, talk: Lane, words: str) -> AsyncIterator[str]:
-        """The quick voice answers, or says "on it" and hands the request to a work line."""
+    async def _through_talk(
+        self, talk: Lane, words: str, image: str | None = None, note: str = "", looked: bool = False,
+        look: Callable[[], Awaitable[Any]] | None = None, retried: bool = False,
+    ) -> AsyncIterator[str]:
+        """The quick voice answers, or says "on it" and hands the request to a work line (with the picture, if
+        there is one). If it can tell the user wants to show it something, it asks for the camera with [look]."""
         entry = len(self.history)
-        content = self._compose(talk, words, None, False)
-        self._remember("user", words, talk.name)
+        content = self._compose(talk, words, image, looked, note=note)
+        if not retried:
+            self._remember("user", words, talk.name)
         self.seen[talk.name] = len(self.history)
         try:
             turn = await talk.ask(content, words)
         except Exception:
             log.exception("%s: could not send the request", talk.name)
-            begun = await self._begin_work(words, None, False, user_entry=entry)
+            begun = await self._begin_work(words, image, looked, user_entry=entry, note=note)
             if isinstance(begun, str):
                 yield begun
                 return
@@ -608,6 +648,7 @@ class Brain:
         said: list[str] = []
         buffer = ""
         decided: str | None = None
+        want_look = False
         work: asyncio.Task[Runner | str] | None = None
         following = False
         events = turn.events().__aiter__()
@@ -616,7 +657,7 @@ class Brain:
         def hand_over() -> None:
             nonlocal work
             log.info("%s: handing over to the work model", talk.name)
-            work = asyncio.create_task(self._begin_work(words, None, False, user_entry=entry))
+            work = asyncio.create_task(self._begin_work(words, image, looked, user_entry=entry, note=note))
 
         def first(text: str) -> str:
             if not said:
@@ -645,17 +686,27 @@ class Brain:
                     if decided is None:
                         buffer += event.text
                         head = buffer.lstrip()
-                        if head.lower().startswith(HANDOFF):
+                        low = head.lower()
+                        may_look = look is not None and image is None and not retried
+                        if low.startswith(HANDOFF):
                             decided = "work"
                             hand_over()
                             rest = head[len(HANDOFF):].lstrip()
                             if rest:
                                 yield first(rest)
-                        elif len(head) >= len(HANDOFF) or not HANDOFF.startswith(head.lower()):
+                        elif may_look and low.startswith(LOOKMARK):
+                            decided = "look"
+                            want_look = True
+                            rest = head[len(LOOKMARK):].lstrip()
+                            if rest:
+                                yield first(rest)
+                        elif len(head) >= len(HANDOFF) or not (
+                            HANDOFF.startswith(low) or (may_look and LOOKMARK.startswith(low))
+                        ):
                             decided = "talk"
                             yield first(buffer)
                     else:
-                        text = event.text.replace(HANDOFF, "")
+                        text = event.text.replace(HANDOFF, "").replace(LOOKMARK, "")
                         if text:
                             yield first(text)
                 elif isinstance(event, ApiError):
@@ -671,6 +722,8 @@ class Brain:
                             hand_over()
                     if decided == "work" and not said:
                         yield first(self._pick(ACKS) + " ")
+                    if decided == "look" and not said:
+                        yield first("Let me see. ")
                     if decided == "talk" and not said and not event.ok:
                         yield first(Runner._failure_text(self, event))
                     break
@@ -699,6 +752,16 @@ class Brain:
                             begun.detach()
 
                 work.add_done_callback(detach)
+
+        if want_look:
+            seen, seen_note = await self._take_a_look(look)
+            if seen is None:
+                self._remember("assistant", LOOK_FAILED, talk.name)
+                self.calls.say("Claude", LOOK_FAILED)
+                yield LOOK_FAILED
+                return
+            async for piece in self._through_talk(talk, words, image=seen, note=seen_note, looked=True, retried=True):
+                yield piece
 
     # ---- lines -----------------------------------------------------------
 
@@ -843,7 +906,7 @@ class Brain:
 
     def _compose(
         self, lane: Lane, words: str, image: str | None, looked: bool,
-        until: int | None = None, acked: bool = False,
+        until: int | None = None, acked: bool = False, note: str = "",
     ) -> str | list[dict[str, Any]]:
         parts = []
         first_message = lane.name not in self.seen
@@ -864,9 +927,12 @@ class Brain:
             text += "\n\n(The user asked you to look, but the glasses camera didn't send a picture. Say so.)"
         if image is None:
             return text
+        text += "\n\n(The picture is what the user's glasses camera sees right now.)"
+        if note:
+            text += f"\n\n({note})"
         return [
             {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": image}},
-            {"type": "text", "text": text + "\n\n(The picture is what the user's glasses camera sees right now.)"},
+            {"type": "text", "text": text},
         ]
 
     # ---- speaking --------------------------------------------------------

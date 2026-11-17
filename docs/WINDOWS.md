@@ -244,6 +244,23 @@ reach the PC, and runs a short live test. Anything wrong gets a ✗ and the fix.
   asks you to repeat, and a short burst of noise is ignored. To change how strict it is, set
   `GLASSES_MIN_CONFIDENCE` (for example `0.5`, in `%USERPROFILE%\.claude-glasses-bridge\voice.env`).
   `glasses doctor` also says how often it was unsure of your last 20 sentences.
+- **In a noisy place it never answers, because it keeps listening:** loud background sound makes the
+  voice detector think you are still talking, so the turn never ends. The voice program now ends a turn
+  itself when the detector says you're talking but no new words have arrived for 2.5 seconds, and a
+  sound that isn't a word (a cough, a glass, music) no longer interrupts it. For more help in a crowd:
+  `glasses noise nc` removes background noise, and `glasses noise bvc` also removes other people's voices
+  (both are LiveKit Cloud features that LiveKit may bill for; check livekit.com/pricing first). Undo with
+  `glasses noise off`. You can also make the voice detector stricter by setting `GLASSES_VAD_THRESHOLD`
+  (for example `0.65`; LiveKit's default is `0.5`) in `%USERPROFILE%\.claude-glasses-bridge\voice.env`.
+- **The camera doesn't work well:** run `glasses lastlook`. It opens the last picture the glasses sent,
+  which is exactly what Claude saw (dark? sideways? blurry? the wrong thing?). `glasses logs voice 60`
+  has a `camera:` line for each look: how long it took, how many frames, brightness and sharpness, and a
+  warning when the phone never sent a video track (Vision Claw isn't open, or the glasses aren't
+  connected). A look now takes a few frames and keeps the sharpest, turns it upright, and leaves the
+  camera on for 15 more seconds so follow-up questions are instant (`GLASSES_CAMERA_KEEP_S`, `0` for off
+  at once). Simple questions are answered by the quick voice from the picture; anything that needs
+  careful reading, a search or a decision goes to Opus with the same picture (`GLASSES_LOOK_QUICK=0`
+  sends every look straight to Opus).
 - **Calls connect but it never answers:** `glasses logs`, and `glasses doctor`.
 - **Browser control doesn't work:** Chrome must be open, with the Claude extension signed in.
   Claude Code's Chrome control works on regular Windows, but **not** inside WSL, so don't run this

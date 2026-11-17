@@ -70,11 +70,20 @@ def result(text, ok=True):
 TALK = "--strict-mcp-config" in args
 
 
-def talk(words):
-    """The quick voice: hands anything that needs work over with [work]."""
+def talk(words, image=False):
+    """The quick voice: hands anything that needs work over with [work], and asks for the camera with [look]."""
     if "warm-up" in words:
         say("ok")
         result("ok")
+    elif "mystery" in words and image:
+        say("That looks like a red mug.")
+        result("That looks like a red mug.")
+    elif "mystery" in words:
+        say("[look] Let me see.")
+        result("[look] Let me see.")
+    elif "fine print" in words:
+        say("[work] On it.")
+        result("[work] On it.")
     elif "stall" in words:
         wait(float(os.environ.get("FAKE_STALL_S", "3")))
         say("[work] Too late.")
@@ -95,8 +104,9 @@ def handle(content):
     text = content if isinstance(content, str) else " ".join(
         b.get("text", "[image]") if b.get("type") == "text" else "[image]" for b in content)
     words = text.split("[The user just said]")[-1].lower()
+    image = not isinstance(content, str) and any(b.get("type") == "image" for b in content)
     if TALK:
-        talk(words)
+        talk(words, image)
     elif "warm-up" in words:
         say("ok")
         result("ok")
@@ -150,6 +160,9 @@ def handle(content):
     elif "crash" in words:
         say("Oh no")
         os._exit(3)
+    elif "fine print" in words:
+        say("The sign says open until nine." if image else "I can't see a picture.")
+        result("seen")
     elif "look" in words:
         say("I see a picture." if not isinstance(content, str) else "I can't see anything.")
         result("seen")
