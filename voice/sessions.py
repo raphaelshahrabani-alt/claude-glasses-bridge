@@ -39,6 +39,8 @@ USER_CAP = 700
 ASSISTANT_CAP = 600
 SESSION_CAP = 14000
 MIN_TURNS = 2
+# Projects whose name says they are about secrets are never exported: blanking out known key formats isn't enough there.
+PRIVATE_PROJECT = re.compile(r"secret|credential|password|passwd|private|\bkeys?\b|token|vault|\.env", re.I)
 
 
 def redact(text: str) -> str:
@@ -156,6 +158,7 @@ class ExportStats:
     written: int = 0
     skipped: int = 0
     empty: int = 0
+    private: int = 0
     projects: dict[str, int] = field(default_factory=dict)
     config_installed: int = 0
     config_skipped: int = 0
@@ -175,6 +178,9 @@ def export(projects_dir: Path, out_dir: Path, days: float | None = None, now: fl
         session = read_session(path)
         if session is None:
             stats.empty += 1
+            continue
+        if PRIVATE_PROJECT.search(session.project) or PRIVATE_PROJECT.search(session.cwd.replace("\\", "/")):
+            stats.private += 1
             continue
         target = out_dir / _label(session.project) / f"{session.day()}-{_label(session.id)[:8]}.md"
         if target.exists() and target.stat().st_mtime >= modified:
@@ -245,6 +251,9 @@ def import_digests(source: Path, dest: Path, claude_dir: Path | None = None) -> 
             stats.empty += 1
             return
         project, file = _label(parts[-2]), _label(parts[-1].removesuffix(".md")) + ".md"
+        if PRIVATE_PROJECT.search(project):
+            stats.private += 1  # an older export may still carry one; it isn't brought in
+            return
         target = dest / project / file
         if target.exists() and target.read_bytes() == data:
             stats.skipped += 1
@@ -378,7 +387,8 @@ def main(argv: Iterable[str]) -> int:
         print(f"No Claude Code sessions found at {projects}")
         return 1
     stats = export(projects, out, days=days)
-    print(f"Wrote {stats.written} session summaries to {out} ({stats.skipped} already there, {stats.empty} too short to keep).")
+    print(f"Wrote {stats.written} session summaries to {out} ({stats.skipped} already there, {stats.empty} too short to keep, "
+          f"{stats.private} left out because their project is about secrets or keys).")
     for project, count in sorted(stats.projects.items(), key=lambda kv: -kv[1])[:15]:
         print(f"  {project}: {count}")
     if with_config:

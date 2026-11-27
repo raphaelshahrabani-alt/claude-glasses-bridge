@@ -104,6 +104,14 @@ class ReadingTest(unittest.TestCase):
         again = sessions.export(self.root / "projects", out)
         self.assertEqual((again.written, again.skipped), (0, 2))
 
+    def test_projects_about_secrets_are_never_exported(self):
+        self.write("aaa11111.jsonl", GOOD.replace("shop-site", "secrets"), folder="-Users-me-secrets")
+        self.write("bbb22222.jsonl", GOOD.replace("shop-site", "api-keys"), folder="-Users-me-api-keys")
+        self.write("ccc33333.jsonl", GOOD)
+        stats = sessions.export(self.root / "projects", self.root / "out")
+        self.assertEqual((stats.written, stats.private), (1, 2))
+        self.assertEqual([p.name for p in (self.root / "out").iterdir()], ["shop-site"])
+
     def test_export_can_be_limited_to_recent_sessions(self):
         old = self.write("old11111.jsonl", GOOD)
         os.utime(old, (time.time() - 90 * 86400, time.time() - 90 * 86400))
@@ -253,6 +261,13 @@ class ImportTest(unittest.TestCase):
         self.assertEqual(sorted(str(p.relative_to(self.root)) for p in self.root.rglob("*.md") if "src" not in p.parts and p.name != "mac.zip"),
                          [str(Path("sessions") / "shop-site" / "2026-10-20-abc12345.md")])
         self.assertFalse((self.root / "evil.md").exists())
+
+    def test_a_secrets_project_in_an_old_export_is_not_brought_in(self):
+        (self.src / "secrets").mkdir()
+        (self.src / "secrets" / "2026-11-01-aaaa1111.md").write_text("# keys\n", encoding="utf-8")
+        stats = sessions.import_digests(self.src, self.root / "sessions")
+        self.assertEqual((stats.written, stats.private), (2, 1))
+        self.assertFalse((self.root / "sessions" / "secrets").exists())
 
     def test_a_missing_path_is_an_error(self):
         with self.assertRaises(FileNotFoundError):
