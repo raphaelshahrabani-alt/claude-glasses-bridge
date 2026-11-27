@@ -50,6 +50,7 @@ for _plugin in ("deepgram", "elevenlabs", "noise_cancellation"):
 
 from brain import Brain, BrainConfig  # noqa: E402
 from claude_lane import LaneConfig  # noqa: E402
+import knowledge  # noqa: E402
 from folders import real_folder  # noqa: E402
 from hearing import Hearing, timing_line  # noqa: E402
 from vision import Looker  # noqa: E402
@@ -138,11 +139,14 @@ def keyterms(persona: str) -> list[str]:
     return [t for t in terms if not (t.lower() in seen or seen.add(t.lower()))][:50]
 
 
-def system_prompt_file(persona: str, rules: str = "prompt.md", name: str = "voice-prompt.md") -> str:
-    """Voice rules plus the user's profile, in one file Claude Code reads at start."""
+def system_prompt_file(persona: str, rules: str = "prompt.md", name: str = "voice-prompt.md", extra: str = "") -> str:
+    """Voice rules, the user's profile and (for the work model) its notes on the businesses, in one file Claude Code
+    reads at start."""
     text = (HERE / rules).read_text(encoding="utf-8")
     if persona.strip():
         text += "\n\n" + persona
+    if extra.strip():
+        text += "\n\n" + extra
     path = DATA_DIR / name
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -184,7 +188,7 @@ def brain_config(persona: str) -> BrainConfig:
         effort=setting("GLASSES_WORK_EFFORT", "GLASSES_EFFORT", default="high"),
         permission_mode=setting("GLASSES_PERMISSION_MODE", default="auto"),
         add_dirs=env_dirs("GLASSES_ADD_DIRS"),
-        system_prompt_file=system_prompt_file(persona),
+        system_prompt_file=system_prompt_file(persona, extra=knowledge.digest(knowledge.folder(DATA_DIR))),
         use_api_key=use_api_key,
         chrome=os.environ.get("GLASSES_CHROME", "1") != "0",
         mcp_config=mcp_config(),

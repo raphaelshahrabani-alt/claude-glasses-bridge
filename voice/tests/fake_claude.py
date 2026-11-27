@@ -110,6 +110,20 @@ def handle(content):
     elif "warm-up" in words:
         say("ok")
         result("ok")
+    elif "notes on all of my businesses" in words:
+        say("Looking around.")
+        tool("mcp__plugin_vercel__list_projects", 1)
+        rid = str(uuid.uuid4())
+        out({"type": "control_request", "request_id": rid, "request": {
+            "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "git push"},
+            "description": "Push to the remote"}})
+        with answer_ready:
+            answer_ready.wait_for(lambda: rid in answers, timeout=10)
+        record("permission", answers.get(rid, {}).get("behavior"))
+        result("=== FILE: overview.md ===\nToday: all quiet. Acme's pilot is running.\n=== END FILE ===\n"
+               "=== FILE: acme.md ===\nStatus: first pilot under way.\n=== END FILE ===\n"
+               "=== FILE: ../evil.md ===\nnot allowed\n=== END FILE ===\n"
+               "Found the Acme pilot; could not reach Postiz.")
     elif "business" in words:
         say("Raise it to six dollars, your margins can take it.")
         result("Raise it to six dollars, your margins can take it.")

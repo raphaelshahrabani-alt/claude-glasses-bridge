@@ -180,7 +180,34 @@ Also worth doing:
 - To undo it: `glasses autostart off`.
 - On the **Mac**, quit Terminal (⌘Q → Terminate). If both are running, each call goes to one of them at random, which is confusing.
 
-## Part 5: Check it
+## Part 5: Make it know your businesses
+
+The assistant is Claude Code itself, so it can do whatever Claude Code on this PC can do: use every connector on
+your Claude account, every skill, agent and plugin installed on this PC, and every folder it's given. What it
+doesn't have is anything that exists only on another machine (the Mac's `~/.claude` folder, projects that aren't
+cloned here) or only in claude.ai (Projects, uploaded skills).
+
+To keep up with every business it keeps **notes**, and reads them at the start of every call:
+
+```powershell
+glasses refresh
+```
+
+Claude Code looks into each business in your profile with everything this PC can reach (connectors, repos,
+email, calendar, drive, hosting, databases, payments, social tools) and writes: `overview.md` (what matters
+today), one note per business, and `capabilities.md` (what it could and couldn't reach, and exactly what to
+connect to know more). It is strictly read-only: it can't write files itself (this program saves the notes) and
+anything that would change something is refused. It takes several minutes and uses your Claude subscription (Opus).
+
+- `glasses knowledge` lists the notes and shows the overview; `glasses knowledge acme` shows one.
+- `glasses refresh schedule on` does it every morning at 06:40 while you're signed in (`off` stops it).
+- You can say "refresh your notes" on a call; it runs the same command in the background.
+- `glasses doctor` says how old the notes are.
+- Read `capabilities.md` first. It is a to-do list: clone the repos it names into Documents, connect the
+  connectors it says are missing (claude.ai → Settings → Connectors), and copy agents and skills from the Mac's
+  `~/.claude` folder (`agents`, `skills`, `commands`) into `%USERPROFILE%\.claude`.
+
+## Part 6: Check it
 
 ```powershell
 glasses doctor

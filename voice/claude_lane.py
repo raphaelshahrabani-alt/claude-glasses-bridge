@@ -88,6 +88,8 @@ class LaneConfig:
     system_prompt_file: str | None = None
     allowed_tools: list[str] = field(default_factory=lambda: list(READ_ONLY_TOOLS))
     ask_tools: list[str] = field(default_factory=lambda: list(ALWAYS_ASK))
+    # Tools Claude Code may not use at all (a background job that must not change anything).
+    deny_tools: list[str] = field(default_factory=list)
     resume: str | None = None
     env: dict[str, str] | None = None
     # With ANTHROPIC_API_KEY in the environment, `claude -p` always bills that
@@ -135,6 +137,8 @@ class LaneConfig:
             cmd += ["--append-system-prompt-file", self.system_prompt_file]
         if self.allowed_tools:
             cmd += ["--allowedTools", ",".join(self.allowed_tools)]
+        if self.deny_tools:
+            cmd += ["--disallowedTools", ",".join(self.deny_tools)]
         if self.ask_tools:
             settings = json.dumps({"permissions": {"ask": self.ask_tools}})
             if self.settings_path:

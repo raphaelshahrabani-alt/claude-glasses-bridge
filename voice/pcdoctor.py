@@ -346,6 +346,16 @@ def check(launcher: Launcher, quick: bool = False, report: Report | None = None,
     else:
         report.info("(no profile yet: run glasses profile and paste yours in)")
 
+    import knowledge
+
+    age = knowledge.newest_age(knowledge.folder(data))
+    if age is None:
+        report.info("(no notes on your businesses yet: run glasses refresh, and it writes down what it can reach)")
+    elif age > knowledge.STALE_DAYS * 86400:
+        report.bad(f"the notes on your businesses are {knowledge.age_text(age).replace(' ago', '')} old", "run: glasses refresh")
+    else:
+        report.ok(f"the notes on your businesses were updated {knowledge.age_text(age)} (glasses knowledge shows them)")
+
     check_phone(report, tailscale if tailscale is not None else tailscale_address(), reachable)
 
     from hearing import recent_transcripts

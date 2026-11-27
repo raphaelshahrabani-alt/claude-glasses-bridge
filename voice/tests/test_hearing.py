@@ -152,8 +152,8 @@ class SpeakableTest(unittest.TestCase):
                                "vercel dot app or mail bill dot smith at acme dot com about commit a long ID.")
 
     def test_code_names_are_split_but_brand_names_are_left_alone(self):
-        said = speech.speakable("send_email_now in config.py calls useState on your iPhone with macOS, GitHub and ComplainAI.")
-        self.assertEqual(said, "send email now in config dot py calls use state on your iPhone with macOS, GitHub and ComplainAI.")
+        said = speech.speakable("send_email_now in config.py calls useState on your iPhone with macOS, GitHub and HubSpot.")
+        self.assertEqual(said, "send email now in config dot py calls use state on your iPhone with macOS, GitHub and HubSpot.")
 
     def test_money_percent_and_symbols(self):
         self.assertEqual(speech.speakable("It cost $1,200 and then $12 million, $3.5M, $45k, $9.99."),

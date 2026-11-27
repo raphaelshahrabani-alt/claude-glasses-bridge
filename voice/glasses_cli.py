@@ -29,6 +29,8 @@ USAGE = """glasses: your Meta glasses assistant, on this PC
   glasses transcripts [n]     what it heard you say, how sure it was, and what it did about it
   glasses noise [off|nc|bvc]  clean up the audio in a noisy place (LiveKit may bill for nc and bvc)
   glasses lastlook            open the last picture the glasses camera sent, to see what Claude saw
+  glasses refresh             find out how each business is doing and update its notes (schedule on|off: every morning)
+  glasses knowledge [name]    what the assistant knows about your businesses
   glasses autostart on|off    keep it always on: start at sign-in, restart it if it stops, never sleep
 """
 
@@ -88,6 +90,101 @@ def autostart(on: bool, say=print, windows: bool | None = None, run=subprocess.r
     say("Also set: never sleep while plugged in (the screen can still turn off).")
     say("To also come back after a restart with nobody there, turn on automatic sign-in:")
     say("press Windows+R, type  netplwiz,  untick 'Users must enter a user name and password'.")
+    return 0
+
+
+REFRESH_TASK = "Claude Glasses Refresh"
+REFRESH_TIME = "06:40"
+
+
+def refresh_command(args: list[str], launcher: Launcher, run=subprocess.run, say=print, runner=None,
+                    windows: bool | None = None) -> int:
+    """`glasses refresh`: Claude Code finds out how each business is doing and writes the notes the assistant reads.
+    `glasses refresh schedule on|off` does it by itself every morning."""
+    import asyncio
+
+    import knowledge
+
+    if args[:1] == ["schedule"]:
+        if not (os.name == "nt" if windows is None else windows) or not args[1:2] or args[1] not in ("on", "off"):
+            say("Use: glasses refresh schedule on | off (Windows only)")
+            return 1
+        if args[1] == "off":
+            run(["schtasks", "/Delete", "/TN", REFRESH_TASK, "/F"], capture_output=True, text=True)
+            say("The morning refresh is off.")
+            return 0
+        command = f'"{background_python()}" "{ROOT / "glasses.py"}" refresh --quiet'
+        made = run(["schtasks", "/Create", "/TN", REFRESH_TASK, "/TR", command, "/SC", "DAILY", "/ST", REFRESH_TIME, "/F"],
+                   capture_output=True, text=True)
+        if made.returncode != 0:
+            say("Windows wouldn't set that up: " + ((made.stderr or made.stdout or "").strip() or "no reason given"))
+            return 1
+        say(f"Done. Every morning at {REFRESH_TIME} (while you're signed in) Claude Code refreshes the notes on your")
+        say("businesses. It uses your Claude subscription: a few minutes of Opus a day. Turn it off with: glasses refresh schedule off")
+        return 0
+
+    quiet = "--quiet" in args
+    talk = (lambda _t: None) if quiet else say
+    persona_file = launcher.data_dir / "persona.md"
+    persona = persona_file.read_text(encoding="utf-8") if persona_file.exists() else ""
+    if not persona.strip():
+        talk("You have no profile yet, so I don't know which businesses to look at. Run: glasses profile")
+        return 1
+    saved = launcher._saved_launch()
+    from folders import real_folder
+
+    project = real_folder(saved.get("project") or Path.home() / "Documents") or str(Path.home())
+    extra = [d for d in (real_folder(x) for x in saved.get("extra_dirs", [])) if d]
+    python = venv_python(launcher.data_dir)
+    mcp = None
+    try:
+        from refresh import email_mcp_config
+
+        mcp = email_mcp_config(launcher.data_dir, str(python) if python.exists() else sys.executable)
+    except OSError:
+        pass
+    talk("Looking into every business with everything this PC can reach. It takes several minutes; nothing is changed.")
+    if runner is None:
+        from refresh import run_refresh as runner  # noqa: F811
+    result = asyncio.run(runner(
+        launcher.data_dir, persona, project, extra, claude=os.environ.get("CLAUDE_BIN", "claude"),
+        model=os.environ.get("GLASSES_REFRESH_MODEL", "opus") or None,
+        effort=os.environ.get("GLASSES_REFRESH_EFFORT", "medium") or None, mcp_config=mcp, say=talk))
+    if not result.ok:
+        talk(f"✗ The notes weren't updated: {result.problem}")
+        return 1
+    talk(f"✓ Notes updated ({', '.join(result.written)}) after {result.seconds / 60:.1f} minutes and "
+         f"{result.tools} lookups.")
+    if result.summary:
+        talk(result.summary)
+    talk("Read them with: glasses knowledge. What it couldn't reach is in capabilities.md.")
+    return 0
+
+
+def knowledge_command(args: list[str], launcher: Launcher, say=print) -> int:
+    """`glasses knowledge [name]`: what the assistant knows about your businesses."""
+    import knowledge
+
+    folder = knowledge.folder(launcher.data_dir)
+    if args:
+        path = folder / (args[0] if args[0].endswith(".md") else args[0] + ".md")
+        if not path.is_file() or path.parent != folder:
+            say(f"There is no note called {args[0]}. Run glasses knowledge to see them.")
+            return 1
+        say(path.read_text(encoding="utf-8"))
+        return 0
+    rows = knowledge.listing(folder)
+    if not rows:
+        say("No notes yet. Run: glasses refresh")
+        return 1
+    for name, age, chars in rows:
+        say(f"  {name:<28} updated {knowledge.age_text(age):<16} {chars:>6} characters")
+    overview = folder / knowledge.ORDER_FIRST
+    if overview.exists():
+        say("")
+        say(overview.read_text(encoding="utf-8"))
+    say("")
+    say("Read one with: glasses knowledge acme   (use a note's name)")
     return 0
 
 
@@ -256,6 +353,10 @@ def main(argv: list[str]) -> int:
         except OSError:
             print(f"No log yet at {log}")
         return 0
+    if command == "refresh":
+        return refresh_command(rest, launcher)
+    if command == "knowledge":
+        return knowledge_command(rest, launcher)
     if command == "lastlook":
         picture = launcher.data_dir / "camera" / "last.jpg"
         if not picture.exists():
