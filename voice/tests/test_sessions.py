@@ -213,7 +213,8 @@ class BothMachinesTest(unittest.TestCase):
                                                       "/usr/bin/python3", "/x/sessions.py", Path("/tmp/log")))
         self.assertEqual(data["ProgramArguments"], ["/usr/bin/python3", "/x/sessions.py", "export",
                                                     "/Users/me/Google Drive/claude-sessions", "--days", "120", "--with-config"])
-        self.assertEqual(data["StartCalendarInterval"], {"Hour": 6, "Minute": 15})
+        self.assertEqual(data["StartInterval"], 1800)  # every half hour while the Mac is on
+        self.assertNotIn("StartCalendarInterval", data)
         self.assertTrue(data["RunAtLoad"])
         calls = []
         job = sessions.schedule(self.root / "drive", home=self.root, run=lambda cmd, **k: calls.append(cmd))
@@ -333,6 +334,31 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(glasses_cli.sessions_command(["import", str(self.root / "nowhere")], self.launcher, say=self.said.append), 1)
         self.assertIn("couldn't read that", "\n".join(self.said))
         self.assertEqual(glasses_cli.sessions_command(["import"], self.launcher, say=self.said.append), 1)
+
+    def test_the_five_minute_check_syncs_at_most_every_half_hour(self):
+        drive = self.root / "drive" / "poker"
+        drive.mkdir(parents=True)
+        (drive / "2026-10-25-def67890.md").write_text("# Add hand history\n", encoding="utf-8")
+        import envfile
+
+        envfile.set_value(self.data / "voice.env", "GLASSES_SESSIONS_FROM", str(self.root / "drive"))
+        t = time.time()
+        self.assertTrue(glasses_cli.maybe_sync_sessions(self.launcher, now=t, claude_home=self.root / "c"))
+        self.assertTrue((self.data / "sessions" / "poker" / "2026-10-25-def67890.md").exists())
+        self.assertFalse(glasses_cli.maybe_sync_sessions(self.launcher, now=t + 600, claude_home=self.root / "c"))
+        self.assertTrue(glasses_cli.maybe_sync_sessions(self.launcher, now=t + 1900, claude_home=self.root / "c"))
+
+    def test_an_unchanged_file_in_the_synced_folder_is_not_read_again(self):
+        src = self.root / "drive" / "poker"
+        src.mkdir(parents=True)
+        (src / "2026-10-25-def67890.md").write_text("# Add hand history\n", encoding="utf-8")
+        dest = self.root / "sessions"
+        self.assertEqual(sessions.import_digests(self.root / "drive", dest).written, 1)
+        again = sessions.import_digests(self.root / "drive", dest)
+        self.assertEqual((again.written, again.skipped), (0, 1))
+        (src / "2026-10-25-def67890.md").write_text("# Add hand history, and more\n", encoding="utf-8")
+        os.utime(src / "2026-10-25-def67890.md", (time.time() + 10, time.time() + 10))
+        self.assertEqual(sessions.import_digests(self.root / "drive", dest).written, 1)  # a changed one comes in
 
     def test_the_commands_are_listed_and_the_agent_is_told_about_the_sessions(self):
         self.assertIn("glasses sessions", glasses_cli.USAGE)

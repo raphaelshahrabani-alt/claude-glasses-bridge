@@ -188,6 +188,30 @@ def sync_sessions(launcher: Launcher, say=print, claude_home: Path | None = None
     return local, mac
 
 
+SYNC_EVERY_S = 1800
+
+
+def maybe_sync_sessions(launcher: Launcher, now: float | None = None, claude_home: Path | None = None) -> bool:
+    """Called by the five-minute check: bring sessions up to date if the last sync was over half an hour ago.
+    Quiet, and never lets a problem here stop the glasses from starting."""
+    import time
+
+    stamp = launcher.data_dir / "sessions" / ".last-sync"
+    now = time.time() if now is None else now
+    try:
+        if stamp.exists() and now - stamp.stat().st_mtime < SYNC_EVERY_S:
+            return False
+        sync_sessions(launcher, say=lambda _t: None, claude_home=claude_home)
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.write_text(str(now))
+        import os as _os
+
+        _os.utime(stamp, (now, now))
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def sessions_command(args: list[str], launcher: Launcher, say=print, claude_home: Path | None = None) -> int:
     """`glasses sessions`: the Claude Code sessions from this PC and the Mac that the assistant can search.
       glasses sessions                     list them
@@ -381,8 +405,11 @@ def main(argv: list[str]) -> int:
     if command == "start":
         quiet, watch = "--quiet" in rest, "--watch" in rest
         folders = [str(Path(f).expanduser().resolve()) for f in rest if f not in ("--quiet", "--watch")]
-        return launcher.start(folders[0] if folders else None, folders[1:] if folders else None, quiet=quiet or watch,
+        code = launcher.start(folders[0] if folders else None, folders[1:] if folders else None, quiet=quiet or watch,
                               watch=watch)
+        if watch:
+            maybe_sync_sessions(launcher)  # sessions from the Mac and this PC, every half hour
+        return code
     if command == "stop":
         return launcher.stop()
     if command == "status":

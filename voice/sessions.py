@@ -273,6 +273,15 @@ def import_digests(source: Path, dest: Path, claude_dir: Path | None = None) -> 
     elif source.is_dir():
         for path in sorted(p for p in source.rglob("*") if p.is_file()):
             relative = str(path.relative_to(source))
+            parts = [p for p in relative.replace("\\", "/").split("/") if p]
+            if len(parts) >= 2 and parts[0] != CONFIG_DIR and path.suffix == ".md":
+                here = dest / _label(parts[-2]) / (_label(parts[-1].removesuffix(".md")) + ".md")
+                try:
+                    if here.exists() and here.stat().st_size == path.stat().st_size and here.stat().st_mtime >= path.stat().st_mtime:
+                        stats.skipped += 1
+                        continue
+                except OSError:
+                    pass
             if relative.replace("\\", "/").startswith(CONFIG_DIR + "/") and path.stat().st_size <= CONFIG_FILE_CAP:
                 keep(relative, path.read_bytes())
             elif path.suffix == ".md" and path.stat().st_size < 2_000_000:
@@ -313,14 +322,17 @@ def titles(directory: Path, project: str, limit: int = 8) -> list[str]:
 LAUNCH_LABEL = "com.vision-claw.export-sessions"
 
 
+EVERY_S = 1800  # while the Mac is on, new work reaches the PC within about half an hour
+
+
 def schedule_plist(folder: Path, days: float, with_config: bool, python: str, script: str, log: Path) -> bytes:
-    """A macOS launchd job that exports the summaries every morning (and when the Mac starts)."""
+    """A macOS launchd job that exports the summaries when the Mac starts or wakes, and every half hour while it's on.
+    Only new or changed sessions are written, so running it often costs next to nothing."""
     import plistlib
 
     arguments = [python, script, "export", str(folder), "--days", str(int(days))] + (["--with-config"] if with_config else [])
     return plistlib.dumps({
-        "Label": LAUNCH_LABEL, "ProgramArguments": arguments, "RunAtLoad": True,
-        "StartCalendarInterval": {"Hour": 6, "Minute": 15},
+        "Label": LAUNCH_LABEL, "ProgramArguments": arguments, "RunAtLoad": True, "StartInterval": EVERY_S,
         "StandardOutPath": str(log), "StandardErrorPath": str(log),
     })
 
@@ -370,7 +382,7 @@ def main(argv: Iterable[str]) -> int:
     default = Path.home() / "Desktop" / "claude-sessions-for-pc"
     if command == "schedule":
         job = schedule(folder or default, days or 120, with_config=True)
-        print(f"Every morning at 6:15 (and whenever the Mac starts) your sessions, agents and skills are exported to {folder or default}.")
+        print(f"Whenever the Mac is on (at start, on waking, and every half hour) new sessions, agents and skills are exported to {folder or default}.")
         print(f"Make that a folder that syncs to the PC (Google Drive, OneDrive, iCloud, Dropbox). Job: {job}")
         print("Stop it with: glasses-export-sessions --unschedule")
         return 0
