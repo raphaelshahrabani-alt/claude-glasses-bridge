@@ -57,13 +57,33 @@ def newest_age(directory: Path, now: Callable[[], float] = time.time) -> float |
     return min((age for _n, age, _c in rows), default=None) if rows else None
 
 
-def digest(directory: Path, max_chars: int = 14000, now: Callable[[], float] = time.time) -> str:
+def sessions_note(sessions: Path | None) -> str:
+    """A paragraph pointing at the folder of past Claude Code session summaries, if there is one."""
+    if sessions is None:
+        return ""
+    import sessions as past
+
+    rows = past.listing(sessions)
+    if not rows:
+        return ""
+    total = sum(n for _p, n, _d in rows)
+    newest = max(d for _p, _n, d in rows)
+    projects = ", ".join(f"{p} ({n})" for p, n, _d in sorted(rows, key=lambda r: -r[1])[:14])
+    return (f"\nYou also have summaries of the user's past Claude Code sessions in {sessions}: {total} sessions across "
+            f"{len(rows)} projects, the newest from {newest}, one folder per project and one file per session. Projects: "
+            f"{projects}. When asked about earlier work, a decision, or where something was left off, search them (Grep, then "
+            f"Read the best matches) instead of saying you don't remember.\n")
+
+
+def digest(directory: Path, max_chars: int = 14000, now: Callable[[], float] = time.time,
+           sessions: Path | None = None) -> str:
     """The notes as one block for the agent's instructions, with how fresh they are."""
     rows = listing(directory, now)
     intro = "## What you know about the user's businesses right now\n\n"
     if not rows:
         return (intro + "You have no notes yet. If asked for the status of a business, gather what you can with your "
-                "tools, say plainly what you couldn't reach, and offer to run `glasses refresh` to build lasting notes.\n")
+                "tools, say plainly what you couldn't reach, and offer to run `glasses refresh` to build lasting notes.\n"
+                + sessions_note(sessions))
     newest = min(age for _n, age, _c in rows)
     stale = newest > STALE_DAYS * 86400
     intro += (f"These are your own notes, last refreshed {age_text(newest)}"
@@ -72,6 +92,7 @@ def digest(directory: Path, max_chars: int = 14000, now: Callable[[], float] = t
               "deployments, the inbox, posts, deals), check live with your tools, say what changed since your "
               "notes, and say when something isn't in them. To refresh them, run `glasses refresh` in the "
               "background (it takes several minutes) and tell the user it's running.\n")
+    intro += sessions_note(sessions)
     budget = max(1500, max_chars // max(len(rows), 1))
     parts = [intro]
     used = len(intro)

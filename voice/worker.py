@@ -61,6 +61,7 @@ log = logging.getLogger("glasses.voice")
 
 HERE = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("GLASSES_DATA_DIR", Path.home() / ".claude-glasses-bridge")).expanduser()
+SESSIONS_DIR = DATA_DIR / "sessions"  # summaries of past Claude Code sessions (glasses sessions import)
 FINISH_AFTER_HANGUP_S = float(os.environ.get("GLASSES_FINISH_AFTER_HANGUP_S", "600"))
 
 # Camera on demand: the phone only streams the glasses camera while asked to
@@ -187,8 +188,8 @@ def brain_config(persona: str) -> BrainConfig:
         model=setting("GLASSES_WORK_MODEL", "GLASSES_MODEL", default="opus"),
         effort=setting("GLASSES_WORK_EFFORT", "GLASSES_EFFORT", default="high"),
         permission_mode=setting("GLASSES_PERMISSION_MODE", default="auto"),
-        add_dirs=env_dirs("GLASSES_ADD_DIRS"),
-        system_prompt_file=system_prompt_file(persona, extra=knowledge.digest(knowledge.folder(DATA_DIR))),
+        add_dirs=env_dirs("GLASSES_ADD_DIRS") + ([str(SESSIONS_DIR)] if SESSIONS_DIR.is_dir() else []),
+        system_prompt_file=system_prompt_file(persona, extra=knowledge.digest(knowledge.folder(DATA_DIR), sessions=SESSIONS_DIR)),
         use_api_key=use_api_key,
         chrome=os.environ.get("GLASSES_CHROME", "1") != "0",
         mcp_config=mcp_config(),

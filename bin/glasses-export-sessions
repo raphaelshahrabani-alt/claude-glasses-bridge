@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Run this on the Mac: it turns your Claude Code sessions (~/.claude/projects) into short summaries, with keys and
+# passwords blanked out, in a folder and a zip you can carry to the PC. Safe to run again: it only adds what's new.
+#   glasses-export-sessions [folder] [--days N]
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+out="$HOME/Desktop/claude-sessions-for-pc"
+if [[ $# -gt 0 && "$1" != --* ]]; then out="$1"; shift; fi
+python3 "$root/voice/sessions.py" export "$out" --zip "$@"
+echo
+echo "Now move $out.zip to the PC (upload it to Google Drive or email it to yourself), then on the PC run:"
+echo "  glasses sessions import \$HOME\\Downloads\\claude-sessions-for-pc.zip"

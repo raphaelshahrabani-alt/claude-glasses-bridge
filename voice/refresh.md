@@ -18,6 +18,11 @@ in the format at the end.
    databases, payments, accounting, social media, and so on), your skills and subagents, and the project folders you
    can read (project notes, README files, recent git history). Use them. Don't stop at the first source: for each
    business look at every source that could say how it is doing.
+   If one of your folders is called `sessions`, it holds summaries of the user's past Claude Code sessions (one folder
+   per project, one file per session, newest last by name). They are the best record of what has actually been built,
+   decided, tried and left unfinished. For each business read the newest sessions of its projects (use Grep for the
+   project's name, then Read the newest files), and fold what matters into its note under "Recent work", including what
+   was left unfinished and any decisions or preferences the user stated.
 3. For each business find: what it is and where it stands; the numbers that matter (users, customers, revenue,
    subscriptions, deployments, posts, leads, rentals, spend), each with its date and where it came from; what changed
    in the last seven days; what is open or blocked and what the next step is; risks; the people involved (names and

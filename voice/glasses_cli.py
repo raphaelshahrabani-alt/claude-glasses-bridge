@@ -31,6 +31,7 @@ USAGE = """glasses: your Meta glasses assistant, on this PC
   glasses lastlook            open the last picture the glasses camera sent, to see what Claude saw
   glasses refresh             find out how each business is doing and update its notes (schedule on|off: every morning)
   glasses knowledge [name]    what the assistant knows about your businesses
+  glasses sessions [import X] your past Claude Code sessions (from the Mac) that it can search
   glasses autostart on|off    keep it always on: start at sign-in, restart it if it stops, never sleep
 """
 
@@ -135,6 +136,8 @@ def refresh_command(args: list[str], launcher: Launcher, run=subprocess.run, say
 
     project = real_folder(saved.get("project") or Path.home() / "Documents") or str(Path.home())
     extra = [d for d in (real_folder(x) for x in saved.get("extra_dirs", [])) if d]
+    if (launcher.data_dir / "sessions").is_dir():
+        extra.append(str(launcher.data_dir / "sessions"))
     python = venv_python(launcher.data_dir)
     mcp = None
     try:
@@ -158,6 +161,39 @@ def refresh_command(args: list[str], launcher: Launcher, run=subprocess.run, say
     if result.summary:
         talk(result.summary)
     talk("Read them with: glasses knowledge. What it couldn't reach is in capabilities.md.")
+    return 0
+
+
+def sessions_command(args: list[str], launcher: Launcher, say=print) -> int:
+    """`glasses sessions [import <folder-or-zip>]`: the past Claude Code sessions the assistant can search."""
+    import sessions
+
+    folder = launcher.data_dir / "sessions"
+    if args[:1] == ["import"]:
+        if not args[1:]:
+            say("Use: glasses sessions import <the folder or zip from the Mac>")
+            return 1
+        try:
+            stats = sessions.import_digests(Path(args[1].strip('"')).expanduser(), folder)
+        except (FileNotFoundError, OSError, ValueError) as err:
+            say(f"I couldn't read that: {err}")
+            return 1
+        say(f"Added {stats.written} session summaries ({stats.skipped} were already here, {stats.empty} files skipped).")
+        for project, count in sorted(stats.projects.items(), key=lambda kv: -kv[1])[:15]:
+            say(f"  {project}: {count}")
+        say("They are searchable on your next call after: glasses stop, then glasses start. Run glasses refresh to fold them into the notes.")
+        return 0
+    rows = sessions.listing(folder)
+    if not rows:
+        say("No past sessions yet. On the Mac run: ~/claude-glasses-bridge/bin/glasses-export-sessions")
+        say("then, here: glasses sessions import <the folder or zip it made>")
+        return 1
+    total = sum(n for _p, n, _d in rows)
+    say(f"{total} past Claude Code sessions across {len(rows)} projects:")
+    for project, count, newest in sorted(rows, key=lambda r: r[2], reverse=True):
+        say(f"  {project:<30} {count:>4} sessions, newest {newest}")
+        for title in sessions.titles(folder, project, 2):
+            say(f"      {title}")
     return 0
 
 
@@ -357,6 +393,8 @@ def main(argv: list[str]) -> int:
         return refresh_command(rest, launcher)
     if command == "knowledge":
         return knowledge_command(rest, launcher)
+    if command == "sessions":
+        return sessions_command(rest, launcher)
     if command == "lastlook":
         picture = launcher.data_dir / "camera" / "last.jpg"
         if not picture.exists():

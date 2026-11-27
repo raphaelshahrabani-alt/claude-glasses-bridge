@@ -207,6 +207,30 @@ anything that would change something is refused. It takes several minutes and us
   connectors it says are missing (claude.ai → Settings → Connectors), and copy agents and skills from the Mac's
   `~/.claude` folder (`agents`, `skills`, `commands`) into `%USERPROFILE%\.claude`.
 
+### Your Claude Code sessions from the Mac
+
+Everything you've worked on in Claude Code on the Mac is in its session history. To let the assistant know what you
+built, decided and left unfinished, and answer "where did we leave off on X?", move short summaries of those
+sessions to the PC (not the huge raw files). On the **Mac**, in Terminal:
+
+```bash
+~/claude-glasses-bridge/bin/glasses-export-sessions
+```
+
+It writes a summary of each session, with API keys, tokens and passwords blanked out, to
+`~/Desktop/claude-sessions-for-pc` and zips it. Add `--days 60` to take only the last two months. Upload the zip to
+Google Drive (or email it to yourself) and download it on the **PC**, then:
+
+```powershell
+glasses sessions import $HOME\Downloads\claude-sessions-for-pc.zip
+glasses sessions
+glasses refresh
+```
+
+`glasses sessions` lists the projects and the newest sessions. The assistant searches them whenever you ask about earlier
+work, and `glasses refresh` folds the important parts into each business's notes ("Recent work"). Run the export and import
+again whenever you want to bring over newer sessions; it only adds what's new.
+
 ## Part 6: Check it
 
 ```powershell
