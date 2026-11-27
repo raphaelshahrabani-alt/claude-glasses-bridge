@@ -126,6 +126,96 @@ class ReadingTest(unittest.TestCase):
             self.assertTrue(any(n.endswith("2026-10-20-abc12345.md") for n in z.namelist()))
 
 
+class BothMachinesTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, folder, name, text):
+        path = self.root / "claude" / "projects" / folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_the_assistants_own_housekeeping_is_not_mistaken_for_work(self):
+        warm = transcript(line("user", "(Automatic warm-up at the start of a call, not from the user. Reply with just: ok)"),
+                          line("assistant", [{"type": "text", "text": "ok"}]), line("user", "x"), line("user", "y"))
+        notes = transcript(line("user", "Update the notes on all of my businesses now. Follow your instructions."),
+                           line("user", "more"), line("user", "and more"))
+        self.assertIsNone(sessions.read_session(self.write("-a", "warm.jsonl", warm)))
+        self.assertIsNone(sessions.read_session(self.write("-a", "notes.jsonl", notes)))
+
+    def test_a_request_from_the_glasses_keeps_what_was_said_not_the_background(self):
+        call = transcript(
+            line("user", "[Context, not said just now]\nEarlier calls: lots of old talk\n\n[The user just said]\nwhat's new with the shop\n\n"
+                         "(The user already heard a quick \"on it\", so don't acknowledge again: start with what you're doing or the answer.)"),
+            line("assistant", [{"type": "text", "text": "Two new orders today."}]),
+            line("user", "[The user just said]\nand the refunds?"))
+        session = sessions.read_session(self.write("-C--Users-me-Documents", "call.jsonl", call))
+        said = [t for who, t in session.turns if who == "You"]
+        self.assertEqual(said, ["what's new with the shop", "and the refunds?"])
+
+    def test_agents_skills_and_commands_travel_but_settings_and_logins_never_do(self):
+        claude = self.root / "claude"
+        (claude / "agents").mkdir(parents=True)
+        (claude / "agents" / "social-media-manager.md").write_text("You manage my socials.\n")
+        (claude / "skills" / "slideshows").mkdir(parents=True)
+        (claude / "skills" / "slideshows" / "SKILL.md").write_text("Make slideshows.\n")
+        (claude / "commands").mkdir()
+        (claude / "commands" / "brief.md").write_text("Brief me.\n")
+        (claude / "CLAUDE.md").write_text("Be brief.\n")
+        (claude / "settings.json").write_text('{"token": "secret"}')
+        (claude / ".credentials.json").write_text("secret")
+        (claude / "agents" / ".hidden.md").write_text("no")
+        out = self.root / "out"
+        self.assertEqual(sessions.export_config(claude, out), 4)
+        exported = sorted(str(p.relative_to(out)).replace("\\", "/") for p in out.rglob("*") if p.is_file())
+        self.assertEqual(exported, ["_claude-config/CLAUDE.md", "_claude-config/agents/social-media-manager.md",
+                                    "_claude-config/commands/brief.md", "_claude-config/skills/slideshows/SKILL.md"])
+        # on the PC: installed next to what is there, without replacing anything
+        pc = self.root / "pc-claude"
+        (pc / "commands").mkdir(parents=True)
+        (pc / "commands" / "brief.md").write_text("The PC's own brief.\n")
+        stats = sessions.import_digests(out, self.root / "sessions", claude_dir=pc)
+        self.assertEqual((stats.config_installed, stats.config_skipped), (3, 1))
+        self.assertEqual((pc / "agents" / "social-media-manager.md").read_text(), "You manage my socials.\n")
+        self.assertEqual((pc / "commands" / "brief.md").read_text(), "The PC's own brief.\n")
+        self.assertFalse((pc / "settings.json").exists())
+
+    def test_config_in_a_zip_cannot_escape_the_claude_folder(self):
+        archive = self.root / "mac.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("_claude-config/agents/ok.md", "fine")
+            z.writestr("_claude-config/../../evil.md", "x")
+            z.writestr("_claude-config/settings.json", "x")
+            z.writestr("_claude-config/agents/../../../evil2.md", "x")
+        pc = self.root / "pc-claude"
+        stats = sessions.import_digests(archive, self.root / "sessions", claude_dir=pc)
+        self.assertEqual(stats.config_installed, 1)
+        self.assertTrue((pc / "agents" / "ok.md").exists())
+        self.assertFalse(any(p.name.startswith("evil") for p in self.root.rglob("*")))
+
+    def test_the_mac_job_exports_every_morning(self):
+        import plistlib
+
+        data = plistlib.loads(sessions.schedule_plist(Path("/Users/me/Google Drive/claude-sessions"), 120, True,
+                                                      "/usr/bin/python3", "/x/sessions.py", Path("/tmp/log")))
+        self.assertEqual(data["ProgramArguments"], ["/usr/bin/python3", "/x/sessions.py", "export",
+                                                    "/Users/me/Google Drive/claude-sessions", "--days", "120", "--with-config"])
+        self.assertEqual(data["StartCalendarInterval"], {"Hour": 6, "Minute": 15})
+        self.assertTrue(data["RunAtLoad"])
+        calls = []
+        job = sessions.schedule(self.root / "drive", home=self.root, run=lambda cmd, **k: calls.append(cmd))
+        self.assertTrue(job.exists())
+        self.assertEqual(calls[-1][:3], ["launchctl", "load", "-w"])
+        self.assertTrue(sessions.unschedule(home=self.root, run=lambda cmd, **k: calls.append(cmd)))
+        self.assertFalse(job.exists())
+        self.assertFalse(sessions.unschedule(home=self.root, run=lambda cmd, **k: None))
+
+
 class ImportTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -182,19 +272,46 @@ class CommandTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_nothing_imported_says_how(self):
-        self.assertEqual(glasses_cli.sessions_command([], self.launcher, say=self.said.append), 1)
+        self.assertEqual(glasses_cli.sessions_command([], self.launcher, say=self.said.append, claude_home=self.root / "c"), 1)
         self.assertIn("glasses-export-sessions", "\n".join(self.said))
+
+    def test_sync_brings_in_this_pcs_sessions_and_the_macs_from_the_synced_folder(self):
+        pc_projects = self.root / "c" / "projects" / "-C--Users-me-Documents-shop"
+        pc_projects.mkdir(parents=True)
+        (pc_projects / "aaaa1111.jsonl").write_text(GOOD.replace("shop-site", "shop-pc"), encoding="utf-8")
+        drive = self.root / "drive"
+        (drive / "poker").mkdir(parents=True)
+        (drive / "poker" / "2026-10-25-def67890.md").write_text("# Add hand history\n", encoding="utf-8")
+        (drive / "_claude-config" / "agents").mkdir(parents=True)
+        (drive / "_claude-config" / "agents" / "social.md").write_text("Socials.\n", encoding="utf-8")
+        cmd = lambda *a: glasses_cli.sessions_command(list(a), self.launcher, say=self.said.append, claude_home=self.root / "c")
+        self.assertEqual(cmd("from", str(self.root / "missing")), 1)
+        self.assertEqual(cmd("from", str(drive)), 0)
+        text = "\n".join(self.said)
+        self.assertIn("Brought in 1 new session(s) from this PC and 1 from the Mac.", text)
+        self.assertTrue((self.root / "c" / "agents" / "social.md").exists())  # the Mac's agent is here now
+        self.said.clear()
+        self.assertEqual(cmd("sync"), 0)
+        self.assertIn("Brought in 0 new session(s) from this PC and 0 from the Mac.", "\n".join(self.said))
+        self.said.clear()
+        self.assertEqual(cmd(), 0)
+        listing = "\n".join(self.said)
+        self.assertIn("2 Claude Code sessions across 2 projects", listing)
+        self.assertIn(f"The Mac's sessions come from: {drive}", listing)
+        self.assertEqual(cmd("from", "off"), 0)
+        self.assertEqual(cmd("whatever"), 1)
 
     def test_import_then_list(self):
         src = self.root / "src" / "shop-site"
         src.mkdir(parents=True)
         (src / "2026-10-20-abc12345.md").write_text("# Fix the checkout bug\n", encoding="utf-8")
-        self.assertEqual(glasses_cli.sessions_command(["import", str(self.root / "src")], self.launcher, say=self.said.append), 0)
+        self.assertEqual(glasses_cli.sessions_command(["import", str(self.root / "src")], self.launcher, say=self.said.append,
+                                                      claude_home=self.root / "c"), 0)
         self.assertIn("Added 1 session summaries", "\n".join(self.said))
         self.said.clear()
-        self.assertEqual(glasses_cli.sessions_command([], self.launcher, say=self.said.append), 0)
+        self.assertEqual(glasses_cli.sessions_command([], self.launcher, say=self.said.append, claude_home=self.root / "c"), 0)
         text = "\n".join(self.said)
-        self.assertIn("1 past Claude Code sessions across 1 projects", text)
+        self.assertIn("1 Claude Code sessions across 1 projects", text)
         self.assertIn("shop-site", text)
         self.assertIn("Fix the checkout bug", text)
         self.said.clear()

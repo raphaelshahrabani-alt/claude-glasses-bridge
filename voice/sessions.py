@@ -29,6 +29,12 @@ SECRETS = [
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
 ]
 NOISE = ("<command-", "<local-command", "<system-reminder", "Caveat:", "[Request interrupted", "<user-prompt-submit-hook")
+# Prompts this program sends by itself: a session that starts with one is the assistant's own housekeeping, not your work.
+AUTOMATED = ("(Automatic warm-up", "Update the notes on all of my businesses")
+VOICE_WRAPPER = "[The user just said]"
+CONFIG_DIR = "_claude-config"  # in an export: your Claude Code agents, skills, commands and CLAUDE.md
+CONFIG_PARTS = ("agents", "skills", "commands")
+CONFIG_FILE_CAP = 1_000_000
 USER_CAP = 700
 ASSISTANT_CAP = 600
 SESSION_CAP = 14000
@@ -106,6 +112,11 @@ def read_session(path: Path) -> Session | None:
             text = _text_of(message.get("content"))
             if not text.strip() or text.lstrip().startswith(NOISE):
                 continue
+            if not session.turns and text.lstrip().startswith(AUTOMATED):
+                return None
+            if VOICE_WRAPPER in text:  # a request from the glasses: keep what was said, not the background around it
+                text = text.split(VOICE_WRAPPER)[-1]
+            text = "\n".join(l for l in text.splitlines() if not l.startswith(("(The user already heard", "(The picture is what")))
             session.turns.append(("You", _clip(redact(text), USER_CAP)))
         else:
             text = _text_of(message.get("content"))
@@ -146,6 +157,8 @@ class ExportStats:
     skipped: int = 0
     empty: int = 0
     projects: dict[str, int] = field(default_factory=dict)
+    config_installed: int = 0
+    config_skipped: int = 0
 
 
 def export(projects_dir: Path, out_dir: Path, days: float | None = None, now: float | None = None) -> ExportStats:
@@ -174,12 +187,60 @@ def export(projects_dir: Path, out_dir: Path, days: float | None = None, now: fl
     return stats
 
 
-def import_digests(source: Path, dest: Path) -> ExportStats:
+def export_config(claude_dir: Path, out_dir: Path) -> int:
+    """Copy your Claude Code agents, skills, commands and CLAUDE.md (never settings or logins) into out_dir/_claude-config."""
+    target = out_dir / CONFIG_DIR
+    count = 0
+    candidates: list[Path] = []
+    if (claude_dir / "CLAUDE.md").is_file():
+        candidates.append(claude_dir / "CLAUDE.md")
+    for part in CONFIG_PARTS:
+        base = claude_dir / part
+        if base.is_dir():
+            candidates += [p for p in base.rglob("*") if p.is_file()]
+    for path in candidates:
+        relative = path.relative_to(claude_dir)
+        if any(piece.startswith(".") for piece in relative.parts) or path.stat().st_size > CONFIG_FILE_CAP:
+            continue
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        destination = target / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(data)
+        count += 1
+    return count
+
+
+def install_config(files: dict[str, bytes], claude_dir: Path) -> tuple[int, int]:
+    """Put exported agents, skills, commands and CLAUDE.md into ~/.claude without replacing anything already there.
+    Returns (installed, skipped because it exists)."""
+    installed = skipped = 0
+    for name, data in files.items():
+        parts = [p for p in name.replace("\\", "/").split("/") if p]
+        if not parts or any(p in (".", "..") or p.startswith(".") for p in parts) or parts[0] not in (*CONFIG_PARTS, "CLAUDE.md"):
+            continue
+        target = claude_dir.joinpath(*parts)
+        if target.exists():
+            skipped += 1
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        installed += 1
+    return installed, skipped
+
+
+def import_digests(source: Path, dest: Path, claude_dir: Path | None = None) -> ExportStats:
     """File digests (a folder or a zip made by export) under dest, keeping only plain .md files in project folders."""
     stats = ExportStats()
+    config: dict[str, bytes] = {}
 
     def keep(name: str, data: bytes) -> None:
         parts = [p for p in name.replace("\\", "/").split("/") if p]
+        if parts and parts[0] == CONFIG_DIR:
+            config["/".join(parts[1:])] = data
+            return
         if len(parts) < 2 or not parts[-1].endswith(".md") or any(p in (".", "..") or p.startswith(".") for p in parts):
             stats.empty += 1
             return
@@ -196,14 +257,21 @@ def import_digests(source: Path, dest: Path) -> ExportStats:
     if source.is_file() and zipfile.is_zipfile(source):
         with zipfile.ZipFile(source) as archive:
             for info in archive.infolist():
-                if not info.is_dir() and info.file_size < 2_000_000:
-                    keep(info.filename, archive.read(info))
+                if not info.is_dir() and info.file_size <= CONFIG_FILE_CAP * 2:
+                    name = info.filename.replace("\\", "/")
+                    if name.startswith(CONFIG_DIR + "/") or name.endswith(".md"):
+                        keep(info.filename, archive.read(info))
     elif source.is_dir():
-        for path in sorted(source.rglob("*.md")):
-            if path.is_file() and path.stat().st_size < 2_000_000:
-                keep(str(path.relative_to(source)), path.read_bytes())
+        for path in sorted(p for p in source.rglob("*") if p.is_file()):
+            relative = str(path.relative_to(source))
+            if relative.replace("\\", "/").startswith(CONFIG_DIR + "/") and path.stat().st_size <= CONFIG_FILE_CAP:
+                keep(relative, path.read_bytes())
+            elif path.suffix == ".md" and path.stat().st_size < 2_000_000:
+                keep(relative, path.read_bytes())
     else:
         raise FileNotFoundError(f"{source} is neither a folder nor a zip file")
+    if config and claude_dir is not None:
+        stats.config_installed, stats.config_skipped = install_config(config, claude_dir)
     return stats
 
 
@@ -233,16 +301,78 @@ def titles(directory: Path, project: str, limit: int = 8) -> list[str]:
     return out
 
 
+LAUNCH_LABEL = "com.vision-claw.export-sessions"
+
+
+def schedule_plist(folder: Path, days: float, with_config: bool, python: str, script: str, log: Path) -> bytes:
+    """A macOS launchd job that exports the summaries every morning (and when the Mac starts)."""
+    import plistlib
+
+    arguments = [python, script, "export", str(folder), "--days", str(int(days))] + (["--with-config"] if with_config else [])
+    return plistlib.dumps({
+        "Label": LAUNCH_LABEL, "ProgramArguments": arguments, "RunAtLoad": True,
+        "StartCalendarInterval": {"Hour": 6, "Minute": 15},
+        "StandardOutPath": str(log), "StandardErrorPath": str(log),
+    })
+
+
+def schedule(folder: Path, days: float = 120, with_config: bool = True, home: Path | None = None,
+             run: Any = None) -> Path:
+    """Install (or replace) the launchd job and start it. Returns the job file."""
+    import subprocess
+
+    run = run or subprocess.run
+    home = home or Path.home()
+    job = home / "Library" / "LaunchAgents" / f"{LAUNCH_LABEL}.plist"
+    job.parent.mkdir(parents=True, exist_ok=True)
+    log = home / "Library" / "Logs" / "vision-claw-export-sessions.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    job.write_bytes(schedule_plist(folder, days, with_config, sys.executable, str(Path(__file__).resolve()), log))
+    run(["launchctl", "unload", str(job)], capture_output=True)
+    run(["launchctl", "load", "-w", str(job)], capture_output=True)
+    return job
+
+
+def unschedule(home: Path | None = None, run: Any = None) -> bool:
+    import subprocess
+
+    run = run or subprocess.run
+    job = (home or Path.home()) / "Library" / "LaunchAgents" / f"{LAUNCH_LABEL}.plist"
+    if not job.exists():
+        return False
+    run(["launchctl", "unload", "-w", str(job)], capture_output=True)
+    job.unlink()
+    return True
+
+
+def _options(rest: list[str]) -> tuple[Path | None, float | None, bool, bool]:
+    days = None
+    if "--days" in rest and rest.index("--days") + 1 < len(rest):
+        days = float(rest[rest.index("--days") + 1])
+    positional = [a for i, a in enumerate(rest) if not a.startswith("--") and (i == 0 or rest[i - 1] != "--days")]
+    folder = Path(positional[0]).expanduser() if positional else None
+    return folder, days, "--zip" in rest, "--with-config" in rest
+
+
 def main(argv: Iterable[str]) -> int:
     args = list(argv)
-    if not args or args[0] != "export":
-        print("Usage: python3 sessions.py export <folder> [--days N] [--zip]")
+    command, rest = (args[0], args[1:]) if args else ("", [])
+    folder, days, zipped, with_config = _options(rest)
+    default = Path.home() / "Desktop" / "claude-sessions-for-pc"
+    if command == "schedule":
+        job = schedule(folder or default, days or 120, with_config=True)
+        print(f"Every morning at 6:15 (and whenever the Mac starts) your sessions, agents and skills are exported to {folder or default}.")
+        print(f"Make that a folder that syncs to the PC (Google Drive, OneDrive, iCloud, Dropbox). Job: {job}")
+        print("Stop it with: glasses-export-sessions --unschedule")
+        return 0
+    if command == "unschedule":
+        print("Stopped the daily export." if unschedule() else "There was no daily export to stop.")
+        return 0
+    if command != "export":
+        print("Usage: python3 sessions.py export <folder> [--days N] [--zip] [--with-config]\n"
+              "       python3 sessions.py schedule <folder> [--days N]   |   unschedule")
         return 1
-    rest = args[1:]
-    days = float(rest[rest.index("--days") + 1]) if "--days" in rest and rest.index("--days") + 1 < len(rest) else None
-    zipped = "--zip" in rest
-    positional = [a for i, a in enumerate(rest) if not a.startswith("--") and (i == 0 or rest[i - 1] != "--days")]
-    out = Path(positional[0]).expanduser() if positional else Path.home() / "Desktop" / "claude-sessions-for-pc"
+    out = folder or default
     projects = Path.home() / ".claude" / "projects"
     if not projects.is_dir():
         print(f"No Claude Code sessions found at {projects}")
@@ -251,6 +381,9 @@ def main(argv: Iterable[str]) -> int:
     print(f"Wrote {stats.written} session summaries to {out} ({stats.skipped} already there, {stats.empty} too short to keep).")
     for project, count in sorted(stats.projects.items(), key=lambda kv: -kv[1])[:15]:
         print(f"  {project}: {count}")
+    if with_config:
+        copied = export_config(Path.home() / ".claude", out)
+        print(f"Copied {copied} agent, skill and command files (and CLAUDE.md if you have one). Settings and logins are never copied.")
     if zipped:
         archive = shutil.make_archive(str(out), "zip", root_dir=out)
         print(f"Zipped to {archive}")

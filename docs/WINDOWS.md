@@ -207,29 +207,33 @@ anything that would change something is refused. It takes several minutes and us
   connectors it says are missing (claude.ai → Settings → Connectors), and copy agents and skills from the Mac's
   `~/.claude` folder (`agents`, `skills`, `commands`) into `%USERPROFILE%\.claude`.
 
-### Your Claude Code sessions from the Mac
+### Your Claude Code sessions, from this PC and the Mac
 
-Everything you've worked on in Claude Code on the Mac is in its session history. To let the assistant know what you
-built, decided and left unfinished, and answer "where did we leave off on X?", move short summaries of those
-sessions to the PC (not the huge raw files). On the **Mac**, in Terminal:
+So the glasses know what you built, decided and left unfinished on both computers, they keep short summaries of your
+Claude Code sessions (your questions and Claude's answers, no tool noise, with API keys, tokens and passwords blanked
+out) and search them whenever you ask about earlier work ("where did we leave off on the kiosk tracker?").
 
-```bash
-~/claude-glasses-bridge/bin/glasses-export-sessions
-```
+- **This PC's sessions** come in by themselves on every `glasses refresh`, or now with `glasses sessions sync`.
+- **The Mac's sessions**, every morning by themselves: install **Google Drive for desktop** (or OneDrive, iCloud,
+  Dropbox) on both computers and make a folder in it, for example `claude-sessions`. On the **Mac**, in Terminal:
 
-It writes a summary of each session, with API keys, tokens and passwords blanked out, to
-`~/Desktop/claude-sessions-for-pc` and zips it. Add `--days 60` to take only the last two months. Upload the zip to
-Google Drive (or email it to yourself) and download it on the **PC**, then:
+  ```bash
+  ~/claude-glasses-bridge/bin/glasses-export-sessions "$HOME/Google Drive/My Drive/claude-sessions" --schedule
+  ```
 
-```powershell
-glasses sessions import $HOME\Downloads\claude-sessions-for-pc.zip
-glasses sessions
-glasses refresh
-```
+  Every morning at 6:15, and whenever the Mac starts, it exports new sessions, plus your agents, skills, commands and
+  `CLAUDE.md` (never settings or logins), into that folder. On the **PC**, point at the same folder once:
 
-`glasses sessions` lists the projects and the newest sessions. The assistant searches them whenever you ask about earlier
-work, and `glasses refresh` folds the important parts into each business's notes ("Recent work"). Run the export and import
-again whenever you want to bring over newer sessions; it only adds what's new.
+  ```powershell
+  glasses sessions from "G:\My Drive\claude-sessions"
+  ```
+
+  (Use the folder's real path on the PC: open it in File Explorer and copy the address.) From then on every
+  `glasses refresh` (and `glasses sessions sync`) brings in what's new, and installs agents and skills that aren't on
+  the PC yet without replacing any that are.
+- **No synced folder?** Export once with `~/claude-glasses-bridge/bin/glasses-export-sessions` on the Mac, carry the zip
+  over, and run `glasses sessions import $HOME\Downloads\claude-sessions-for-pc.zip`.
+- `glasses sessions` lists everything it has, by project.
 
 ## Part 6: Check it
 

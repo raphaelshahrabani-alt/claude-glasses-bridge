@@ -1,12 +1,28 @@
 #!/usr/bin/env bash
-# Run this on the Mac: it turns your Claude Code sessions (~/.claude/projects) into short summaries, with keys and
-# passwords blanked out, in a folder and a zip you can carry to the PC. Safe to run again: it only adds what's new.
-#   glasses-export-sessions [folder] [--days N]
+# Run this on the Mac. It turns your Claude Code sessions (~/.claude/projects) into short summaries, with keys and
+# passwords blanked out, and copies your agents, skills, commands and CLAUDE.md (never settings or logins).
+#   glasses-export-sessions [folder] [--days N]     export once, to a folder and a zip you can carry to the PC
+#   glasses-export-sessions <folder> --schedule     export every morning into a folder that syncs to the PC
+#   glasses-export-sessions --unschedule            stop the daily export
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out="$HOME/Desktop/claude-sessions-for-pc"
 if [[ $# -gt 0 && "$1" != --* ]]; then out="$1"; shift; fi
-python3 "$root/voice/sessions.py" export "$out" --zip "$@"
+rest=()
+mode=export
+for a in "$@"; do
+  case "$a" in
+    --schedule) mode=schedule ;;
+    --unschedule) mode=unschedule ;;
+    *) rest+=("$a") ;;
+  esac
+done
+case "$mode" in
+  schedule) exec python3 "$root/voice/sessions.py" schedule "$out" ${rest[@]+"${rest[@]}"} ;;
+  unschedule) exec python3 "$root/voice/sessions.py" unschedule ;;
+esac
+python3 "$root/voice/sessions.py" export "$out" --zip --with-config ${rest[@]+"${rest[@]}"}
 echo
 echo "Now move $out.zip to the PC (upload it to Google Drive or email it to yourself), then on the PC run:"
 echo "  glasses sessions import \$HOME\\Downloads\\claude-sessions-for-pc.zip"
+echo "To do this every morning into a folder that syncs to the PC instead: glasses-export-sessions <folder> --schedule"

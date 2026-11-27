@@ -31,7 +31,7 @@ USAGE = """glasses: your Meta glasses assistant, on this PC
   glasses lastlook            open the last picture the glasses camera sent, to see what Claude saw
   glasses refresh             find out how each business is doing and update its notes (schedule on|off: every morning)
   glasses knowledge [name]    what the assistant knows about your businesses
-  glasses sessions [import X] your past Claude Code sessions (from the Mac) that it can search
+  glasses sessions [sync | from <folder> | import <zip>]  your Claude Code sessions from this PC and the Mac, for it to search
   glasses autostart on|off    keep it always on: start at sign-in, restart it if it stops, never sleep
 """
 
@@ -99,7 +99,7 @@ REFRESH_TIME = "06:40"
 
 
 def refresh_command(args: list[str], launcher: Launcher, run=subprocess.run, say=print, runner=None,
-                    windows: bool | None = None) -> int:
+                    windows: bool | None = None, claude_home: Path | None = None) -> int:
     """`glasses refresh`: Claude Code finds out how each business is doing and writes the notes the assistant reads.
     `glasses refresh schedule on|off` does it by itself every morning."""
     import asyncio
@@ -146,6 +146,11 @@ def refresh_command(args: list[str], launcher: Launcher, run=subprocess.run, say
         mcp = email_mcp_config(launcher.data_dir, str(python) if python.exists() else sys.executable)
     except OSError:
         pass
+    local, mac = sync_sessions(launcher, talk, claude_home=claude_home)
+    if local or mac:
+        talk(f"Brought in {local} new session(s) from this PC and {mac} from the Mac first.")
+    if (launcher.data_dir / "sessions").is_dir() and str(launcher.data_dir / "sessions") not in extra:
+        extra.append(str(launcher.data_dir / "sessions"))
     talk("Looking into every business with everything this PC can reach. It takes several minutes; nothing is changed.")
     if runner is None:
         from refresh import run_refresh as runner  # noqa: F811
@@ -164,36 +169,93 @@ def refresh_command(args: list[str], launcher: Launcher, run=subprocess.run, say
     return 0
 
 
-def sessions_command(args: list[str], launcher: Launcher, say=print) -> int:
-    """`glasses sessions [import <folder-or-zip>]`: the past Claude Code sessions the assistant can search."""
+def sync_sessions(launcher: Launcher, say=print, claude_home: Path | None = None) -> tuple[int, int]:
+    """Bring the session summaries up to date: this PC's own sessions, and the Mac's from the synced folder if one is
+    set (glasses sessions from <folder>). Returns (new from this PC, new from the Mac)."""
+    import envfile
     import sessions
 
+    home = claude_home or Path.home() / ".claude"
     folder = launcher.data_dir / "sessions"
-    if args[:1] == ["import"]:
+    local = sessions.export(home / "projects", folder).written if (home / "projects").is_dir() else 0
+    source = envfile.read(launcher.data_dir / "voice.env").get("GLASSES_SESSIONS_FROM", "").strip()
+    mac = 0
+    if source:
+        try:
+            mac = sessions.import_digests(Path(source).expanduser(), folder, claude_dir=home).written
+        except (FileNotFoundError, OSError) as err:
+            say(f"  (couldn't read the Mac's synced folder {source}: {err})")
+    return local, mac
+
+
+def sessions_command(args: list[str], launcher: Launcher, say=print, claude_home: Path | None = None) -> int:
+    """`glasses sessions`: the Claude Code sessions from this PC and the Mac that the assistant can search.
+      glasses sessions                     list them
+      glasses sessions sync                bring in new ones from this PC and from the Mac's synced folder
+      glasses sessions from <folder>|off   the folder the Mac exports into (one that syncs, like Google Drive)
+      glasses sessions import <zip|folder> bring in a one-off export from the Mac"""
+    import envfile
+    import sessions
+
+    home = claude_home or Path.home() / ".claude"
+    folder = launcher.data_dir / "sessions"
+    env_file = launcher.data_dir / "voice.env"
+    verb = args[0] if args else "list"
+    if verb == "import":
         if not args[1:]:
             say("Use: glasses sessions import <the folder or zip from the Mac>")
             return 1
         try:
-            stats = sessions.import_digests(Path(args[1].strip('"')).expanduser(), folder)
+            stats = sessions.import_digests(Path(args[1].strip('"')).expanduser(), folder, claude_dir=home)
         except (FileNotFoundError, OSError, ValueError) as err:
             say(f"I couldn't read that: {err}")
             return 1
         say(f"Added {stats.written} session summaries ({stats.skipped} were already here, {stats.empty} files skipped).")
         for project, count in sorted(stats.projects.items(), key=lambda kv: -kv[1])[:15]:
             say(f"  {project}: {count}")
-        say("They are searchable on your next call after: glasses stop, then glasses start. Run glasses refresh to fold them into the notes.")
+        if stats.config_installed or stats.config_skipped:
+            say(f"Installed {stats.config_installed} agent, skill and command files from the Mac into {home} "
+                f"({stats.config_skipped} were already here and were left as they are).")
+        say("The assistant can search them right away. Run glasses refresh to fold them into the notes.")
         return 0
+    if verb == "from":
+        if not args[1:]:
+            say("Use: glasses sessions from <folder the Mac exports into>   (or: glasses sessions from off)")
+            return 1
+        if args[1].lower() == "off":
+            launcher.data_dir.mkdir(parents=True, exist_ok=True)
+            envfile.set_value(env_file, "GLASSES_SESSIONS_FROM", "")
+            say("Stopped reading the Mac's sessions from a synced folder.")
+            return 0
+        source = Path(args[1].strip('"')).expanduser()
+        if not source.is_dir():
+            say(f"{source} isn't a folder on this PC. Use the folder the Mac's export syncs into.")
+            return 1
+        launcher.data_dir.mkdir(parents=True, exist_ok=True)
+        envfile.set_value(env_file, "GLASSES_SESSIONS_FROM", str(source))
+        say(f"From now on, sessions from the Mac are read from {source} (on every glasses refresh, or glasses sessions sync).")
+        verb = "sync"
+    if verb == "sync":
+        local, mac = sync_sessions(launcher, say, claude_home=home)
+        say(f"Brought in {local} new session(s) from this PC and {mac} from the Mac.")
+        return 0
+    if verb != "list":
+        say(sessions_command.__doc__ or "")
+        return 1
     rows = sessions.listing(folder)
     if not rows:
-        say("No past sessions yet. On the Mac run: ~/claude-glasses-bridge/bin/glasses-export-sessions")
-        say("then, here: glasses sessions import <the folder or zip it made>")
+        say("No sessions yet. Run: glasses sessions sync   (this PC's own)")
+        say("For the Mac's: on the Mac run ~/claude-glasses-bridge/bin/glasses-export-sessions, then here: glasses sessions import <the zip>")
         return 1
     total = sum(n for _p, n, _d in rows)
-    say(f"{total} past Claude Code sessions across {len(rows)} projects:")
+    say(f"{total} Claude Code sessions across {len(rows)} projects, from this PC and the Mac:")
     for project, count, newest in sorted(rows, key=lambda r: r[2], reverse=True):
         say(f"  {project:<30} {count:>4} sessions, newest {newest}")
         for title in sessions.titles(folder, project, 2):
             say(f"      {title}")
+    source = envfile.read(env_file).get("GLASSES_SESSIONS_FROM", "").strip()
+    say("")
+    say(f"The Mac's sessions come from: {source}" if source else "The Mac's sessions only come in when you import an export (or set: glasses sessions from <folder>).")
     return 0
 
 

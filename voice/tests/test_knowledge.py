@@ -173,7 +173,8 @@ class CommandTest(unittest.TestCase):
             seen.update(persona=persona, project=project, model=kw["model"], effort=kw["effort"])
             return refresh.RefreshResult(ok=True, written=["overview.md", "acme.md"], summary="Found things.", tools=7, seconds=190)
 
-        self.assertEqual(glasses_cli.refresh_command([], self.launcher, say=self.said.append, runner=runner), 0)
+        self.assertEqual(glasses_cli.refresh_command([], self.launcher, say=self.said.append, runner=runner,
+                                                   claude_home=Path(self.tmp.name) / "no-claude"), 0)
         self.assertEqual((seen["project"], seen["model"], seen["effort"]), (str(proj), "opus", "medium"))
         self.assertIn("Acme", seen["persona"])
         text = "\n".join(self.said)
@@ -184,7 +185,8 @@ class CommandTest(unittest.TestCase):
         async def failing(*a, **k):
             return refresh.RefreshResult(ok=False, problem="it didn't finish within 30 minutes")
 
-        self.assertEqual(glasses_cli.refresh_command(["--quiet"], self.launcher, say=self.said.append, runner=failing), 1)
+        self.assertEqual(glasses_cli.refresh_command(["--quiet"], self.launcher, say=self.said.append, runner=failing,
+                                                   claude_home=Path(self.tmp.name) / "no-claude"), 1)
         self.assertEqual(self.said, [])  # quiet means quiet (the scheduled run has nobody to tell)
 
     def test_the_morning_schedule_is_set_and_removed(self):
