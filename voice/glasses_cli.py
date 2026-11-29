@@ -33,6 +33,11 @@ USAGE = """glasses: your Meta glasses assistant, on this PC
   glasses knowledge [name]    what the assistant knows about your businesses
   glasses sessions [sync | from <folder> | import <zip>]  your Claude Code sessions from this PC and the Mac, for it to search
   glasses autostart on|off    keep it always on: start at sign-in, restart it if it stops, never sleep
+  glasses improve             it goes over its calls, learns, and prepares fixes (schedule on|off: every night)
+  glasses improve history | report | apply | undo   what it changed in itself, the last review, a fix, going back
+  glasses update              get the newest version from GitHub (tested first; kept only if nothing breaks)
+  glasses restart [--when-free]  restart the voice program (--when-free: as soon as no call is going on)
+  glasses settings [NAME VALUE]  its settings (keys hidden), or change one
 """
 
 VENV_COMMANDS = {"email", "pick-voice"}  # these use the voice program's own Python (it has the password keychain)
@@ -166,6 +171,234 @@ def refresh_command(args: list[str], launcher: Launcher, run=subprocess.run, say
     if result.summary:
         talk(result.summary)
     talk("Read them with: glasses knowledge. What it couldn't reach is in capabilities.md.")
+    return 0
+
+
+IMPROVE_TASK = "Claude Glasses Nightly"
+IMPROVE_TIME = "03:20"
+
+
+def _self_python(launcher: Launcher) -> str:
+    python = venv_python(launcher.data_dir)
+    return str(python) if python.exists() else sys.executable
+
+
+def _lock(launcher: Launcher, name: str, hours: float = 3.0) -> Path | None:
+    """One nightly run at a time. Returns the lock file to delete afterwards, or None if one is already running."""
+    import json
+    import time
+
+    from launcher import pid_alive
+
+    path = launcher.data_dir / "self" / f"{name}.lock"
+    try:
+        held = json.loads(path.read_text(encoding="utf-8"))
+        if pid_alive(int(held.get("pid", 0))) and time.time() - float(held.get("at", 0)) < hours * 3600:
+            return None
+    except (OSError, ValueError):
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"pid": os.getpid(), "at": time.time()}), encoding="utf-8")
+    return path
+
+
+def _log_to(path: Path, also=None):
+    """A say() that writes each line, with the time, to a log file (and to `also`)."""
+    import time
+
+    def say(text: str) -> None:
+        if also is not None:
+            also(text)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}\n")
+        except OSError:
+            pass
+
+    return say
+
+
+def improve_command(args: list[str], launcher: Launcher, run=subprocess.run, say=print, reviewer=None,
+                    windows: bool | None = None, git=None) -> int:
+    """`glasses improve`: the assistant looks after itself. See improve.py and self.md."""
+    import asyncio
+
+    import selfcode
+
+    git = git or selfcode.Git(launcher.root)
+    python = _self_python(launcher)
+    sub = args[0] if args and not args[0].startswith("-") else ""
+    if sub == "schedule":
+        if not (os.name == "nt" if windows is None else windows) or args[1:2] not in (["on"], ["off"]):
+            say("Use: glasses improve schedule on | off (Windows only)")
+            return 1
+        if args[1] == "off":
+            run(["schtasks", "/Delete", "/TN", IMPROVE_TASK, "/F"], capture_output=True, text=True)
+            say("The nightly review is off.")
+            return 0
+        command = f'"{background_python()}" "{ROOT / "glasses.py"}" improve --nightly --quiet'
+        made = run(["schtasks", "/Create", "/TN", IMPROVE_TASK, "/TR", command, "/SC", "DAILY", "/ST", IMPROVE_TIME,
+                    "/F"], capture_output=True, text=True)
+        if made.returncode != 0:
+            say("Windows wouldn't set that up: " + ((made.stderr or made.stdout or "").strip() or "no reason given"))
+            return 1
+        say(f"Done. Every night at {IMPROVE_TIME} the glasses get the newest version, go over the day's calls, learn the")
+        say("names they misheard and how you like answers, and prepare a fix if something keeps going wrong. On your")
+        say("next call they tell you what changed; a fix to their code is only applied if you say \"apply the fix\".")
+        say("It uses your Claude subscription: a few minutes of Opus on nights after calls. Turn it off with:")
+        say("glasses improve schedule off")
+        return 0
+    if sub == "save":
+        held = os.environ.get("GLASSES_SELF_NIGHTLY") == "1"
+        return selfcode.save_change(git, python, launcher.data_dir, " ".join(args[1:]), say=say, held=held)
+    if sub == "discard":
+        return selfcode.discard_change(git, launcher.data_dir, say=say)
+    if sub == "undo":
+        return selfcode.undo_last(git, launcher.data_dir, say=say)
+    if sub == "apply":
+        return selfcode.apply_proposal(git, python, launcher.data_dir, say=say)
+    if sub == "drop":
+        return selfcode.drop_proposal(launcher.data_dir, say=say)
+    if sub == "history":
+        history = selfcode.read_history(launcher.data_dir, int(args[1]) if args[1:2] and args[1].isdigit() else 20)
+        if not history:
+            say("It hasn't changed anything in itself yet.")
+        for h in history:
+            say(f"{str(h.get('at', ''))[:16].replace('T', ' ')}  {h.get('kind', '')}: {h.get('summary', '')}")
+        proposal = selfcode.read_proposal(launcher.data_dir)
+        if proposal:
+            say(f"Waiting for your yes: {proposal['summary']} (glasses improve apply, or drop)")
+        return 0
+    if sub == "report":
+        folder = launcher.data_dir / "self" / "reports"
+        reports = sorted(folder.glob("*.md")) if folder.is_dir() else []
+        if not reports:
+            say("There's no nightly report yet. Run: glasses improve")
+            return 1
+        say(reports[-1].read_text(encoding="utf-8"))
+        return 0
+    if sub == "evidence":
+        import time
+
+        from improve import evidence, since_last
+
+        now = time.time()
+        text, calls = evidence(launcher.data_dir, since_last(launcher.data_dir, now), now)
+        say(text)
+        return 0
+    if sub:
+        say(f"I don't know 'improve {sub}'. Use: glasses improve [schedule on|off | history | report | apply | undo]")
+        return 1
+
+    nightly = "--nightly" in args
+    quiet = "--quiet" in args
+    talk = _log_to(launcher.data_dir / "self" / "nightly.log", None if quiet else say)
+    lock = _lock(launcher, "improve")
+    if lock is None:
+        talk("A review is already running.")
+        return 1
+    try:
+        if nightly:
+            talk("Nightly: getting the newest version first.")
+            update_command(["--no-restart"], launcher, say=talk, git=git, run=run)
+        persona_file = launcher.data_dir / "persona.md"
+        persona = persona_file.read_text(encoding="utf-8") if persona_file.exists() else ""
+        talk("Going over the calls since the last review. It takes a few minutes.")
+        if reviewer is None:
+            from improve import run_review as reviewer  # noqa: F811
+        try:
+            result = asyncio.run(reviewer(launcher.data_dir, persona, python, root=launcher.root, git=git,
+                                          claude=os.environ.get("CLAUDE_BIN", "claude"),
+                                          model=os.environ.get("GLASSES_IMPROVE_MODEL", "opus") or None,
+                                          effort=os.environ.get("GLASSES_IMPROVE_EFFORT", "high") or None,
+                                          say=talk, force="--force" in args))
+        except Exception as err:  # noqa: BLE001  (at night nobody sees a traceback: keep the reason in the log)
+            talk(f"✗ The review failed: {type(err).__name__}: {err}")
+            return 1
+        if result.skipped:
+            talk(f"Nothing to review: {result.skipped}. (Add --force to review anyway.)")
+        else:
+            if result.problem:
+                talk(f"✗ The review didn't finish: {result.problem}")
+            if result.learned:
+                talk("Learned or changed by itself: " + ", ".join(result.learned))
+            if result.put_back:
+                talk("Put back, because it may not change them by itself: " + ", ".join(result.put_back))
+            if result.proposal:
+                talk(f"Fix prepared, waiting for your yes: {result.proposal['summary']}")
+                talk("Say \"apply the fix\" on a call, or run: glasses improve apply")
+            if result.rejected:
+                talk(f"A fix was thrown away: {result.rejected}")
+            if result.say:
+                talk(f"It will tell you on the next call: {result.say}")
+            talk("The full report: glasses improve report")
+        if selfcode.restart_pending(launcher.data_dir) and not selfcode.call_active(launcher.data_dir):
+            launcher.start(watch=True)  # restarts the voice program so what changed takes effect (unless you stopped it)
+        return 1 if result.problem else 0
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def update_command(args: list[str], launcher: Launcher, say=print, git=None, run=subprocess.run) -> int:
+    """`glasses update`: the newest version from GitHub, tested first, restarting between calls."""
+    import selfcode
+
+    git = git or selfcode.Git(launcher.root)
+
+    def pause_voice() -> bool:
+        if selfcode.call_active(launcher.data_dir):
+            return False
+        info = launcher.info("voice")
+        if info:
+            launcher.kill(int(info["pid"]))
+            launcher.pid_file("voice").unlink(missing_ok=True)
+        return True
+
+    code = selfcode.update(git, _self_python(launcher), launcher.data_dir, say=say, run=run, pause_voice=pause_voice)
+    if code == 0 and "--no-restart" not in args and selfcode.restart_pending(launcher.data_dir) \
+            and not selfcode.call_active(launcher.data_dir):
+        launcher.start(watch=True)
+        if launcher.info("voice"):
+            say("Restarted with the new version.")
+    return code
+
+
+def settings_command(args: list[str], launcher: Launcher, say=print) -> int:
+    """`glasses settings [NAME VALUE | NAME --clear]`: the voice program's settings, keys never shown."""
+    import envfile
+    import selfcode
+
+    env_file = launcher.data_dir / "voice.env"
+    values = envfile.read(env_file)
+    if not args:
+        say("Settings (in " + str(env_file) + "):")
+        for line in selfcode.shown_settings(values) or ["(none: everything is at its default)"]:
+            say("  " + line)
+        say("")
+        say("Ones the assistant may tune by itself:")
+        for name, (help_text, allowed) in selfcode.TUNABLE.items():
+            say(f"  {name}: {help_text}. Allowed: {' to '.join(map(str, allowed)) if not isinstance(allowed[0], str) else ' or '.join(allowed)}")
+        say("Change one with: glasses settings NAME VALUE (restart to use it: glasses restart --when-free)")
+        return 0
+    name = args[0].strip().upper()
+    if args[1:2] == ["--clear"]:
+        if selfcode.SECRET.search(name):
+            say(f"{name} is a key; change keys with: glasses key {name}")
+            return 1
+        envfile.unset(env_file, name)
+        say(f"{name} is back to its default. Restart to use it: glasses restart --when-free")
+        return 0
+    if len(args) < 2:
+        say("Use: glasses settings NAME VALUE, or glasses settings NAME --clear")
+        return 1
+    value = " ".join(args[1:]).strip()
+    problem = selfcode.setting_problem(name, value)
+    if problem:
+        say(f"✗ {problem}.")
+        return 1
+    envfile.set_value(env_file, name, value)
+    say(f"✓ {name}={value}. Restart to use it: glasses restart --when-free")
     return 0
 
 
@@ -503,6 +736,14 @@ def main(argv: list[str]) -> int:
         return 0
     if command == "autostart":
         return autostart(rest[:1] == ["on"])
+    if command == "improve":
+        return improve_command(rest, launcher)
+    if command == "update":
+        return update_command(rest, launcher)
+    if command == "restart":
+        return launcher.restart(when_free="--when-free" in rest, quiet="--quiet" in rest)
+    if command == "settings":
+        return settings_command(rest, launcher)
     print(f"I don't know '{command}'.\n")
     print(USAGE)
     return 1

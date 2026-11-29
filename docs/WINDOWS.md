@@ -211,7 +211,7 @@ anything that would change something is refused. It takes several minutes and us
 
 So the glasses know what you built, decided and left unfinished on both computers, they keep short summaries of your
 Claude Code sessions (your questions and Claude's answers, no tool noise, with API keys, tokens and passwords blanked
-out) and search them whenever you ask about earlier work ("where did we leave off on the kiosk tracker?").
+out) and search them whenever you ask about earlier work ("where did we leave off on the invoice tracker?").
 
 - **This PC's sessions** come in by themselves every half hour and on every `glasses refresh`, or now with `glasses sessions sync`.
 - **The Mac's sessions**, every morning by themselves: install **Google Drive for desktop** (or OneDrive, iCloud,
@@ -237,7 +237,53 @@ out) and search them whenever you ask about earlier work ("where did we leave of
   over, and run `glasses sessions import $HOME\Downloads\claude-sessions-for-pc.zip`.
 - `glasses sessions` lists everything it has, by project.
 
-## Part 6: Check it
+## Part 6: It looks after itself
+
+You don't need a developer to fix the glasses. Talk to them:
+
+- **"You keep mishearing Globex"**, **"your answers are too long"**, **"the camera is slow, fix yourself"**: it looks
+  at its own logs and transcripts, finds what went wrong, and fixes it the smallest way that works. It learns the word,
+  writes down how you like answers, changes a setting, or as a last resort changes its own code.
+- **"Remember that I want business updates in two sentences"**: written in its lessons, read at the start of every call.
+- **"Update yourself"**: it gets the newest version from GitHub.
+- **"Undo that"**: it goes back to before its last change.
+
+A change takes effect once you hang up: it restarts by itself within five minutes of no call going on.
+
+**Every night** it can go over the day's calls by itself and get better. Turn that on once:
+
+```powershell
+glasses improve schedule on
+```
+
+At 03:20 it gets the newest version, then reads the day's calls: what it misheard, where you corrected it, where you
+waited, the errors. It learns the names and how you like answers, and tunes its settings within safe ranges. On your
+next call it says what it learned. If something keeps going wrong in its code, it prepares a fix and asks you
+("Say *apply the fix* if you want it"). A fix to its code is never applied overnight without your yes. It only runs
+on nights after calls, and uses a few minutes of Opus on your Claude subscription.
+
+**How it stays safe:**
+
+- Every change to its code must pass the program's tests first: nothing that worked may break.
+- Changes stay on this PC. It never pushes to GitHub (that copy is public), and it never writes anything personal
+  into its code. What it learns about you stays in `%USERPROFILE%\.claude-glasses-bridge`.
+- If a change stops it from starting, it goes back to the version that worked, by itself, and tells you.
+- It can't touch your keys, can't give itself new ways to send, post or spend, and can't change the parts that keep
+  it safe.
+- You can always look and go back:
+
+| | |
+| - | - |
+| `glasses improve history` | everything it changed in itself, and when |
+| `glasses improve report` | the last nightly review: what it saw and did |
+| `glasses improve apply` / `drop` | the prepared fix: apply it, or throw it away |
+| `glasses improve undo` | back to before its last change to the code |
+| `glasses improve` | go over the calls now, instead of waiting for the night |
+| `glasses update` | get the newest version now (tested first, kept only if nothing breaks) |
+| `glasses settings` | its settings (keys hidden); `glasses settings NAME VALUE` changes one |
+| `glasses restart` | restart the voice program now |
+
+## Part 7: Check it
 
 ```powershell
 glasses doctor
@@ -257,6 +303,9 @@ reach the PC, and runs a short live test. Anything wrong gets a ✗ and the fix.
 | `glasses pick-voice` | hear the ElevenLabs voices and pick one |
 | `glasses livekit` | enter your LiveKit address, key and secret again (see below) |
 | `glasses doctor` | check everything |
+| `glasses update` | get the newest version (instead of `git pull`) |
+| `glasses restart` | restart the voice program (instead of stop, then start) |
+| `glasses improve history` | what it changed in itself |
 
 ## If something goes wrong
 

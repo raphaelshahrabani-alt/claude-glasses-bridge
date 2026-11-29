@@ -53,3 +53,19 @@ def _sets(line: str, name: str) -> bool:
     if line.startswith("export "):
         line = line[7:].lstrip()
     return line.startswith(name + "=")
+
+
+def unset(path: Path, name: str) -> None:
+    """Removes a value, keeping every other line."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    kept = [l for l in lines if not _sets(l, name)]
+    if len(kept) == len(lines):
+        return
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(kept) + ("\n" if kept else ""))
+    os.replace(tmp, path)

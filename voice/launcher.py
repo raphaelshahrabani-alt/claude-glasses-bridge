@@ -20,6 +20,7 @@ from typing import Callable, Mapping
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import envfile  # noqa: E402
+import selfcode  # noqa: E402
 from folders import work_folders  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -203,6 +204,8 @@ class Launcher:
     port_open: Callable[[int], bool] = staticmethod(port_open)
     sleep: Callable[[float], None] = staticmethod(time.sleep)
     boot_time: Callable[[], float | None] = staticmethod(system_boot_time)
+    kill: Callable[[int], None] = staticmethod(kill_tree)
+    git: selfcode.Git | None = None  # its own copy of the program (None: the folder it runs from)
 
     @property
     def stopped_flag(self) -> Path:
@@ -284,30 +287,80 @@ class Launcher:
                 self.say(self._tail(self.log("gateway"), 15))
                 code = 1
 
+        self._restart_if_due(say)
         if self.info("voice"):
             say("voice: already running")
+        elif self._start_voice(project, extra_dirs, wait_s, say):
+            selfcode.record_good(self._self_git(), self.data_dir)
+        elif self.info("voice"):
+            code = 1  # still starting (a slow PC, a slow network): leave it be
         else:
-            env = worker_env(self.data_dir, self.visionclaw, self.base_env, project, extra_dirs)
-            cmd = [str(venv_python(self.data_dir)), str(self.root / "voice" / "worker.py"), "start"]
-            log = self.log("voice")
-            size = log.stat().st_size if log.exists() else 0
-            pid = self.spawn(cmd, self.root, env, log)
-            self.remember("voice", pid)
-            if self.wait_for(lambda: self._registered(log, size), wait_s):
-                say(f"voice: started. Claude Code works in {project}")
+            # It crashed. If a change to its own code did that, go back to the version that started, and try again.
+            git = self._self_git()
+            note = selfcode.roll_back_after_failed_start(git, self.data_dir)
+            if note:
+                self.say(f"→ {note}. Trying again...")
+                if self._start_voice(project, extra_dirs, wait_s, say):
+                    selfcode.record_good(git, self.data_dir)
+                else:
+                    back = selfcode.put_back_after_rollback(git, self.data_dir)
+                    if back:
+                        self.say(f"→ {back}.")
+                    code = 1
             else:
-                self.say(f"✗ the voice program didn't finish starting. The end of {log}:")
-                self.say(self._tail(log, 15))
-                try:
-                    reason = diagnose_voice_log(log.read_text(encoding="utf-8", errors="replace")[size:])
-                except OSError:
-                    reason = None
-                if reason:
-                    self.say(f"→ {reason}")
                 code = 1
         if code == 0:
             say("Ready. Start a call from the phone.")
         return code
+
+    def _self_git(self) -> selfcode.Git:
+        return self.git or selfcode.Git(self.root)
+
+    def _start_voice(self, project: str, extra_dirs: list[str], wait_s: float, say: Callable[[str], None]) -> bool:
+        env = worker_env(self.data_dir, self.visionclaw, self.base_env, project, extra_dirs)
+        cmd = [str(venv_python(self.data_dir)), str(self.root / "voice" / "worker.py"), "start"]
+        log = self.log("voice")
+        size = log.stat().st_size if log.exists() else 0
+        pid = self.spawn(cmd, self.root, env, log)
+        self.remember("voice", pid)
+        # Stop waiting as soon as it is up, or has crashed.
+        self.wait_for(lambda: self._registered(log, size) or not self.info("voice"), wait_s)
+        if self._registered(log, size):
+            say(f"voice: started. Claude Code works in {project}")
+            return True
+        self.say(f"✗ the voice program didn't finish starting. The end of {log}:")
+        self.say(self._tail(log, 15))
+        try:
+            reason = diagnose_voice_log(log.read_text(encoding="utf-8", errors="replace")[size:])
+        except OSError:
+            reason = None
+        if reason:
+            self.say(f"→ {reason}")
+        return False
+
+    def _restart_if_due(self, say: Callable[[str], None]) -> None:
+        """A change is waiting for a restart (glasses restart --when-free): do it now if no call is going on."""
+        if not selfcode.restart_pending(self.data_dir) or selfcode.call_active(self.data_dir):
+            return
+        info = self.info("voice")
+        if info:
+            say("voice: restarting so the latest change takes effect")
+            self.kill(int(info["pid"]))
+            self.pid_file("voice").unlink(missing_ok=True)
+        selfcode.clear_restart(self.data_dir)
+
+    def restart(self, when_free: bool = False, quiet: bool = False) -> int:
+        """`glasses restart`: the voice program starts again (and picks up changes). when_free waits for no call."""
+        if when_free and selfcode.call_active(self.data_dir):
+            selfcode.request_restart(self.data_dir, "asked for")
+            self.say("A call is going on, so the voice program restarts as soon as it's over (within five minutes).")
+            return 0
+        info = self.info("voice")
+        if info:
+            self.kill(int(info["pid"]))
+            self.pid_file("voice").unlink(missing_ok=True)
+        selfcode.clear_restart(self.data_dir)
+        return self.start(quiet=quiet)
 
     def stop(self) -> int:
         stopped = []

@@ -65,7 +65,8 @@ WORK_HINTS = re.compile(
     r"|search|look (?:it |that |this )?up|google|find|research|websites?|online|browser|chrome|browse"
     r"|code|repo|github|deploy|build|fix|bugs?|files?|folders?"
     r"|send|draft|reply|respond|forward|kiosks?|business|revenue|sales|profits?|margins?|invest\w*"
-    r"|strategy|compare|analy[sz]e|write|create|order|buy|book)\b",
+    r"|strategy|compare|analy[sz]e|write|create|order|buy|book"
+    r"|yourself|remember (?:that|this)|undo|update)\b",
     re.I,
 )
 

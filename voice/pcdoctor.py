@@ -244,6 +244,38 @@ def check_phone(report: Report, tailscale: dict[str, Any], reachable: Callable[[
         report.bad(f"Tailscale is sharing {address}, but {problem[0]}", problem[1])
 
 
+def check_self(report: Report, launcher: Launcher, now: float | None = None, git: Any = None) -> None:
+    """Looking after itself: the nightly review, a fix waiting for a yes, a change waiting for a restart."""
+    import time
+
+    import improve
+    import knowledge
+    import selfcode
+
+    data = launcher.data_dir
+    now = time.time() if now is None else now
+    last = improve.last_review(data)
+    if not last:
+        report.info("(it hasn't gone over its calls yet: run glasses improve schedule on, and it learns every night)")
+    elif last.get("problem"):
+        report.bad(f"the last nightly review didn't finish: {last['problem']}", "see: glasses improve report")
+    else:
+        at = float(last.get("reviewed_until") or 0)
+        when = knowledge.age_text(now - at) if at else str(last.get("at", ""))
+        report.ok(f"it last went over its calls {when} (glasses improve history shows what it changed)")
+    proposal = selfcode.read_proposal(data)
+    if proposal:
+        report.info(f"a fix is waiting for your yes: {proposal['summary']} (say \"apply the fix\" on a call, or run "
+                    "glasses improve apply)")
+    if selfcode.restart_pending(data):
+        report.info("a change takes effect at the next restart, which happens by itself once no call is going on")
+    git = git or selfcode.Git(launcher.root)
+    url = git.out("remote", "get-url", "origin")
+    if url and any(selfcode.same_repo(url, old) for old in selfcode.OLD_REPO_URLS):
+        report.info("(this copy still points at the program's old place on GitHub, so it misses updates: run "
+                    "glasses update, which moves it)")
+
+
 def check(launcher: Launcher, quick: bool = False, report: Report | None = None,
           gateway_up: Callable[[], bool] | None = None, tailscale: dict[str, Any] | None = None,
           run_selftest: Callable[[], list[dict[str, Any]]] | None = None,
@@ -368,6 +400,8 @@ def check(launcher: Launcher, quick: bool = False, report: Report | None = None,
                        "run: glasses transcripts (it shows which, and how sure it was); a closer mic or less noise helps")
         else:
             report.ok(f"the speech-to-text was sure of {len(heard) - len(unsure)} of your last {len(heard)} sentences")
+
+    check_self(report, launcher)
 
     report.heading("Recent calls (from voice.log)")
     log_file = data / "voice.log"

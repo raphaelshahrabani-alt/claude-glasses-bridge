@@ -50,7 +50,9 @@ for _plugin in ("deepgram", "elevenlabs", "noise_cancellation"):
 
 from brain import Brain, BrainConfig  # noqa: E402
 from claude_lane import LaneConfig  # noqa: E402
+import improve  # noqa: E402
 import knowledge  # noqa: E402
+import selfcode  # noqa: E402
 from folders import real_folder  # noqa: E402
 from hearing import Hearing, timing_line  # noqa: E402
 from vision import Looker  # noqa: E402
@@ -175,6 +177,14 @@ def setting(*names: str, default: str) -> str | None:
     return default
 
 
+def work_extra() -> str:
+    """What the work model reads on top of the profile: its notes on the businesses, what it has learned about the
+    user, and how to look after itself."""
+    parts = [knowledge.digest(knowledge.folder(DATA_DIR), sessions=SESSIONS_DIR), improve.lessons(DATA_DIR),
+             improve.yourself(HERE.parent, DATA_DIR, sys.executable)]
+    return "\n\n".join(p for p in parts if p.strip())
+
+
 def brain_config(persona: str) -> BrainConfig:
     home = Path.home()
     default_project = home / "Desktop" if (home / "Desktop").is_dir() else home
@@ -188,8 +198,10 @@ def brain_config(persona: str) -> BrainConfig:
         model=setting("GLASSES_WORK_MODEL", "GLASSES_MODEL", default="opus"),
         effort=setting("GLASSES_WORK_EFFORT", "GLASSES_EFFORT", default="high"),
         permission_mode=setting("GLASSES_PERMISSION_MODE", default="auto"),
-        add_dirs=env_dirs("GLASSES_ADD_DIRS") + ([str(SESSIONS_DIR)] if SESSIONS_DIR.is_dir() else []),
-        system_prompt_file=system_prompt_file(persona, extra=knowledge.digest(knowledge.folder(DATA_DIR), sessions=SESSIONS_DIR)),
+        # Its own code and data folders too, so it can look after itself without asking to open them.
+        add_dirs=env_dirs("GLASSES_ADD_DIRS") + ([str(SESSIONS_DIR)] if SESSIONS_DIR.is_dir() else [])
+        + [str(HERE.parent), str(DATA_DIR)],
+        system_prompt_file=system_prompt_file(persona, extra=work_extra()),
         use_api_key=use_api_key,
         chrome=os.environ.get("GLASSES_CHROME", "1") != "0",
         mcp_config=mcp_config(),
@@ -205,7 +217,7 @@ def brain_config(persona: str) -> BrainConfig:
             model=setting("GLASSES_TALK_MODEL", default="haiku"),
             effort=setting("GLASSES_TALK_EFFORT", default="low"),
             talk_only=True,
-            system_prompt_file=system_prompt_file(persona, "talk.md", "talk-prompt.md"),
+            system_prompt_file=system_prompt_file(persona, "talk.md", "talk-prompt.md", extra=improve.lessons(DATA_DIR)),
             use_api_key=use_api_key,
         )
     return BrainConfig(
@@ -439,6 +451,16 @@ async def entrypoint(ctx: JobContext) -> None:
 
 
 async def run_call(ctx: JobContext) -> None:
+    # While a call (and the work it leaves running) goes on, a restart for a change waits.
+    marker = selfcode.mark_call(DATA_DIR)
+    try:
+        await _run_call(ctx, marker)
+    except BaseException:
+        marker.unlink(missing_ok=True)
+        raise
+
+
+async def _run_call(ctx: JobContext, marker: Path) -> None:
     await ctx.connect()
     persona = read_persona()
     name = first_name(persona)
@@ -527,7 +549,13 @@ async def run_call(ctx: JobContext) -> None:
     def _on_close(event) -> None:
         log.info("call closed: %s", getattr(event, "reason", ""))
 
-    ctx.add_shutdown_callback(brain.close)
+    async def end_call(_reason: str = "") -> None:
+        try:
+            await brain.close()  # unfinished work keeps going for a while after the hang-up
+        finally:
+            marker.unlink(missing_ok=True)
+
+    ctx.add_shutdown_callback(end_call)
     ctx.add_shutdown_callback(camera.close)
     log.info("call started in room %s", ctx.room.name)
     cleaning = room_options(noise_setting())
@@ -543,6 +571,8 @@ async def run_call(ctx: JobContext) -> None:
         log.exception("could not start Claude Code")
     for text in brain.parked():
         await brain._say(f"While you were away: {text}", "")
+    for text in selfcode.take_news(DATA_DIR):  # what it learned or fixed in itself since the last call
+        await brain._say(text, "")
 
 
 def keep_awake() -> None:

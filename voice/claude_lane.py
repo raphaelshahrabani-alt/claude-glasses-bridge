@@ -90,6 +90,9 @@ class LaneConfig:
     ask_tools: list[str] = field(default_factory=lambda: list(ALWAYS_ASK))
     # Tools Claude Code may not use at all (a background job that must not change anything).
     deny_tools: list[str] = field(default_factory=list)
+    # Permission rules that are refused outright, like "Bash(git push:*)" (in the settings file, where the brackets
+    # and spaces survive; a command line splits them).
+    deny_rules: list[str] = field(default_factory=list)
     resume: str | None = None
     env: dict[str, str] | None = None
     # With ANTHROPIC_API_KEY in the environment, `claude -p` always bills that
@@ -139,8 +142,11 @@ class LaneConfig:
             cmd += ["--allowedTools", ",".join(self.allowed_tools)]
         if self.deny_tools:
             cmd += ["--disallowedTools", ",".join(self.deny_tools)]
-        if self.ask_tools:
-            settings = json.dumps({"permissions": {"ask": self.ask_tools}})
+        if self.ask_tools or self.deny_rules:
+            permissions: dict[str, list[str]] = {"ask": self.ask_tools}
+            if self.deny_rules:
+                permissions["deny"] = self.deny_rules
+            settings = json.dumps({"permissions": permissions})
             if self.settings_path:
                 with open(self.settings_path, "w", encoding="utf-8") as f:
                     f.write(settings)
