@@ -957,7 +957,11 @@ class LastLookTest(unittest.TestCase):
                 out = io.StringIO()
                 sys.stdout = out
                 try:
-                    self.assertEqual(glasses_cli.main(["lastlook"]), 0)
+                    from unittest import mock
+
+                    with mock.patch.object(os, "startfile", create=True) as opened:  # no picture viewer on a real PC
+                        self.assertEqual(glasses_cli.main(["lastlook"]), 0)
+                    self.assertEqual(opened.call_count, 1 if os.name == "nt" else 0)
                 finally:
                     sys.stdout = real_stdout
                 self.assertIn("last.jpg", out.getvalue())

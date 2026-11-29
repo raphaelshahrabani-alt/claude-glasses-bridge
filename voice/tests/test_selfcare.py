@@ -815,3 +815,64 @@ class RightAwayTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(selfcode.take_news(self.data), ["I updated myself to the newest version: new version."])
         self.assertIn("Updated", (self.data / "self" / "auto.log").read_text())
+
+
+class TestRunnerTest(unittest.TestCase):
+    """The check a change must pass says where the tests stopped, even when they crash or hang."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.tests = Path(self.tmp.name) / "voice" / "tests"
+        self.tests.mkdir(parents=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def suite(self, body):
+        write(self.tests, "test_x.py", "import os, sys, time, unittest\n\nclass XTest(unittest.TestCase):\n" + body)
+
+    def test_a_test_that_swallows_the_output_still_reports(self):
+        self.suite("    def test_a(self):\n        sys.stdout = open(os.devnull, 'w')\n\n"
+                   "    def test_b(self):\n        self.fail('nope')\n")
+        result = selfcode.run_tests(PY, self.tests)
+        self.assertEqual((result.ran, list(result.failed), result.stopped_at), (2, ["test_x.XTest.test_b"], ""))
+
+    def test_a_crash_says_where(self):
+        self.suite("    def test_a(self):\n        self.fail('first')\n\n"
+                   "    def test_b(self):\n        os._exit(7)\n\n    def test_c(self):\n        pass\n")
+        saved = Path(self.tmp.name) / "out.txt"
+        result = selfcode.run_tests(PY, self.tests, save_to=saved)
+        self.assertEqual(result.stopped_at, "test_x.XTest.test_b")
+        self.assertEqual(list(result.failed), ["test_x.XTest.test_a"])
+        self.assertIn("exit code 7", saved.read_text())
+
+    def test_a_hang_is_stopped_and_says_where(self):
+        self.suite("    def test_a(self):\n        time.sleep(60)\n")
+        with mock.patch.dict(os.environ, {"GLASSES_TEST_TIMEOUT_S": "1"}):
+            result = selfcode.run_tests(PY, self.tests)
+        self.assertEqual(result.stopped_at, "test_x.XTest.test_a")
+        self.assertIn("test_a", result.detail + "".join(result.failed))  # faulthandler shows where it was stuck
+
+    def test_tests_that_cannot_run_anywhere_fall_back_to_checking_the_program_loads(self):
+        git_ = selfcode.Git(Path(self.tmp.name))
+
+        def run(cmd, **kw):
+            if "testids.py" in " ".join(map(str, cmd)):
+                return subprocess.CompletedProcess(cmd, 1, "", "")  # prints nothing: can't run at all
+            if cmd[1] == "-c":
+                return subprocess.CompletedProcess(cmd, 0, "", "")  # everything loads
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(git_, "ok", lambda *a, **k: True):
+            check = selfcode.check_change(git_, PY, "base", Path(self.tmp.name) / "data", run=run)
+        self.assertTrue(check.ok)
+        self.assertIn("only checked that the program loads", check.problem)
+
+    def test_the_tests_command(self):
+        self.suite("    def test_a(self):\n        pass\n")
+        launcher = Launcher(data_dir=Path(self.tmp.name) / "data", root=Path(self.tmp.name), say=lambda s: None)
+        said = []
+        with mock.patch.object(glasses_cli, "_self_python", lambda l: PY):
+            self.assertEqual(glasses_cli.improve_command(["tests"], launcher, say=said.append,
+                                                         git=selfcode.Git(Path(self.tmp.name))), 0)
+        self.assertIn("✓ All 1 tests passed.", said)

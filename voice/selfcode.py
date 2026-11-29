@@ -145,31 +145,77 @@ def same_repo(a: str, b: str) -> bool:
 class TestRun:
     ran: int
     failed: dict[str, str] = field(default_factory=dict)
+    stopped_at: str = ""  # the test that was running when the run died (a crash or a hang), if it didn't finish
+    detail: str = ""  # why it didn't finish, in a line
+
+
+RUN = "@@RUN@@"
+FAILED = "@@FAILED@@"
 
 
 def run_tests(python: str, tests: Path, data_dir: Path | None = None, run: Callable[..., Any] = subprocess.run,
-              timeout: float = TESTS_TIMEOUT_S) -> TestRun | None:
-    """Runs the tests in a folder; None if they couldn't run at all."""
+              timeout: float = TESTS_TIMEOUT_S, save_to: Path | None = None) -> TestRun | None:
+    """Runs the tests in a folder. None if they couldn't be started at all; a TestRun with stopped_at if they died
+    part way (with what failed until then). save_to keeps everything they printed, for a closer look."""
     scratch = Path(tempfile.mkdtemp(prefix="glasses-tests-"))
     env = dict(os.environ)
     env["GLASSES_DATA_DIR"] = str(scratch)  # the tests must never touch the real settings, notes or logs
     env["PYTHONUTF8"] = "1"
     try:
-        done = run([python, str(Path(__file__).resolve().parent / "testids.py"), str(tests)], capture_output=True,
-                   text=True, encoding="utf-8", errors="replace", timeout=timeout, env=env, cwd=str(tests.parent),
-                   **HIDDEN)
-    except (OSError, subprocess.TimeoutExpired):
+        done = run([python, "-X", "faulthandler", str(Path(__file__).resolve().parent / "testids.py"), str(tests)],
+                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=env,
+                   cwd=str(tests.parent), stdin=subprocess.DEVNULL, **HIDDEN)
+    except subprocess.TimeoutExpired as err:
+        out = err.stdout.decode("utf-8", "replace") if isinstance(err.stdout, bytes) else (err.stdout or "")
+        errs = err.stderr.decode("utf-8", "replace") if isinstance(err.stderr, bytes) else (err.stderr or "")
+        done = subprocess.CompletedProcess([], -1, out, errs + f"\n(stopped after {int(timeout)} seconds)")
+    except OSError as err:
+        if save_to is not None:
+            _save(save_to, f"couldn't start the tests: {err}\n")
         return None
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    for line in reversed((done.stdout or "").splitlines()):
+    stdout, stderr = done.stdout or "", done.stderr or ""
+    if save_to is not None:
+        _save(save_to, f"exit code {done.returncode}\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}\n")
+    for line in reversed(stdout.splitlines()):
         if line.startswith(MARK):
             try:
                 data = json.loads(line[len(MARK):])
             except ValueError:
-                return None
+                break
             return TestRun(int(data.get("ran", 0)), dict(data.get("failed", {})))
-    return None
+    # It died part way: what failed until then, and where it was.
+    started = [line[len(RUN):].strip() for line in stderr.splitlines() if line.startswith(RUN)]
+    failed = {}
+    for line in stdout.splitlines():
+        if line.startswith(FAILED):
+            name, _, why = line[len(FAILED):].partition("\t")
+            failed[name.strip()] = why.strip()
+    if not started:
+        return None
+    return TestRun(len(started), failed, stopped_at=started[-1], detail=why_it_stopped(stderr, done.returncode))
+
+
+def why_it_stopped(stderr: str, code: int) -> str:
+    """One line on why a test run died: a hang or a crash (with the innermost place, from faulthandler), or else the
+    last thing it printed."""
+    lines = [l.strip() for l in stderr.splitlines() if l.strip() and not l.startswith(RUN)]
+    where = next((l for l in lines if l.startswith("File ")), "")
+    if any(l.startswith("Timeout (") for l in lines):
+        return ("it hung" + (f": {where}" if where else ""))[:240]
+    crash = next((l for l in lines if l.startswith(("Fatal Python error", "Windows fatal exception"))), "")
+    if crash:
+        return (crash + (f"; {where}" if where else ""))[:240]
+    return lines[-1][:200] if lines else f"it stopped with exit code {code}"
+
+
+def _save(path: Path, text: str) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    except OSError:
+        pass
 
 
 @dataclass
@@ -180,36 +226,67 @@ class Check:
     ran: int = 0
 
 
+def loads(python: str, root: Path, run: Callable[..., Any] = subprocess.run) -> str | None:
+    """The simplest check, for a PC where the tests can't run at all: every file compiles, and the main parts load.
+    None if fine, else what went wrong."""
+    script = ("import sys, compileall; sys.path.insert(0, sys.argv[1]); "
+              "ok = compileall.compile_dir(sys.argv[1], quiet=1, maxlevels=0); "
+              "import brain, hearing, vision, speech, noise, claude_lane, launcher, glasses_cli, improve, selfcode; "
+              "sys.exit(0 if ok else 3)")
+    try:
+        done = run([python, "-c", script, str(root / "voice")], capture_output=True, text=True, encoding="utf-8",
+                   errors="replace", timeout=300, stdin=subprocess.DEVNULL, **HIDDEN)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        return str(err)
+    if done.returncode == 0:
+        return None
+    lines = (done.stderr or done.stdout or "").strip().splitlines()
+    return lines[-1][:200] if lines else f"exit code {done.returncode}"
+
+
 def check_change(git: Git, python: str, base: str, data_dir: Path, run: Callable[..., Any] = subprocess.run) -> Check:
     """Do the program's tests pass as well now (the files as they are) as they did at `base`? Both are run at
     once: `base` in a temporary copy, so the files being worked on are never touched."""
     cache_path = self_dir(data_dir) / "tests-at.json"
     cache = _read_json(cache_path, {})
+    folder = self_dir(data_dir)
 
     def at_base() -> TestRun | None:
         if base in cache:
-            return TestRun(int(cache[base].get("ran", 0)), dict(cache[base].get("failed", {})))
+            entry = cache[base]
+            return TestRun(int(entry.get("ran", 0)), dict(entry.get("failed", {})), entry.get("stopped_at", ""))
         copy = Path(tempfile.mkdtemp(prefix="glasses-base-")) / "copy"
         try:
             if not git.ok("worktree", "add", "--detach", "-f", str(copy), base, timeout=300):
                 return None
-            return run_tests(python, copy / "voice" / "tests", run=run)
+            return run_tests(python, copy / "voice" / "tests", run=run, save_to=folder / "tests-output-before.txt")
         finally:
             git("worktree", "remove", "--force", str(copy))
             shutil.rmtree(copy.parent, ignore_errors=True)
             git("worktree", "prune")
 
     def now() -> TestRun | None:
-        return run_tests(python, git.root / "voice" / "tests", run=run)
+        return run_tests(python, git.root / "voice" / "tests", run=run, save_to=folder / "tests-output.txt")
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         before_job, after_job = pool.submit(at_base), pool.submit(now)
         before, after = before_job.result(), after_job.result()
     if before is not None and base not in cache:
-        cache = {base: {"ran": before.ran, "failed": before.failed}, **dict(list(cache.items())[:20])}
+        entry = {"ran": before.ran, "failed": before.failed, "stopped_at": before.stopped_at}
+        cache = {base: entry, **dict(list(cache.items())[:20])}
         _write_json(cache_path, cache)
+    if after is None and before is None:
+        # The tests can't run on this PC at all, before or after: don't block every change for that. Check at least
+        # that everything loads (and a change that then stops the voice starting is still undone by itself).
+        problem = loads(python, git.root, run=run)
+        if problem:
+            return Check(False, f"the program doesn't load: {problem}")
+        return Check(True, problem="the tests can't run on this PC, so I only checked that the program loads")
     if after is None:
         return Check(False, "the tests couldn't run at all, so something basic is broken (a typo, a missing import)")
+    if after.stopped_at and not (before and before.stopped_at == after.stopped_at):
+        return Check(False, f"the tests stopped part way, at {after.stopped_at} ({after.detail})",
+                     {after.stopped_at: after.detail}, after.ran)
     if after.ran == 0:
         return Check(False, "no tests were found")
     new = {name: why for name, why in after.failed.items() if name not in (before.failed if before else {})}
@@ -428,6 +505,8 @@ def save_change(git: Git, python: str, data_dir: Path, message: str, say: Callab
     if git.dirty() and not git.commit_all(f"self: {message}"):
         say("✗ The tests passed, but git wouldn't save the change.")
         return 1
+    if check.problem:
+        say(f"({check.problem}.)")
     if held:
         say(f"✓ Saved and tested ({check.ran} tests): {message}. It waits for the user's yes; it isn't in use yet.")
         return 0
@@ -628,7 +707,7 @@ def update(git: Git, python: str, data_dir: Path, say: Callable[[str], None] = p
     summary = "; ".join(s for s in news if not s.startswith("self")) or "the newest version"
     add_history(data_dir, "update", summary[:500], before=before, after=git.head())
     request_restart(data_dir, "update")
-    say(f"✓ Updated ({check.ran} tests passed).")
+    say(f"✓ Updated ({check.ran} tests passed)." if not check.problem else f"✓ Updated ({check.problem}).")
     for subject in news[:10]:
         say(f"  • {subject}")
     if kept_aside:

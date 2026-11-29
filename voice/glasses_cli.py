@@ -363,6 +363,22 @@ def improve_command(args: list[str], launcher: Launcher, run=subprocess.run, say
             return 1
         say(reports[-1].read_text(encoding="utf-8"))
         return 0
+    if sub == "tests":
+        # The same check a change has to pass, on the program as it is now, with where it stopped if it did.
+        say("Running the program's tests (a minute or two)...")
+        result = selfcode.run_tests(python, launcher.root / "voice" / "tests", run=run,
+                                    save_to=launcher.data_dir / "self" / "tests-output.txt")
+        if result is None:
+            say("✗ The tests couldn't be started at all.")
+        elif result.stopped_at:
+            say(f"✗ The tests stopped part way, at {result.stopped_at}: {result.detail}")
+            say(f"  ({result.ran} had started; {len(result.failed)} failed before that.)")
+        else:
+            say(f"Ran {result.ran} tests: {len(result.failed)} failed." if result.failed else f"✓ All {result.ran} tests passed.")
+        for line in selfcode.describe_failures(result.failed if result else {}, limit=15):
+            say(line)
+        say(f"Everything they printed: {launcher.data_dir / 'self' / 'tests-output.txt'}")
+        return 0 if result and not result.stopped_at and not result.failed else 1
     if sub == "evidence":
         import time
 
