@@ -244,8 +244,10 @@ def run_in_background(args: list[str], spawn=subprocess.Popen) -> None:
     python = Path(sys.executable)
     if python.name.lower() == "pythonw.exe" and python.with_name("python.exe").exists():
         python = python.with_name("python.exe")  # a hidden console its own programs share, so none opens a window
-    options: dict = ({"creationflags": 0x08000000 | 0x00000200} if os.name == "nt"  # no window, its own group
-                     else {"start_new_session": True})
+    # No window, its own group, and below normal priority, so a call always comes first (the programs it starts,
+    # the tests and Claude Code, inherit the priority).
+    options: dict = ({"creationflags": 0x08000000 | 0x00000200 | 0x00004000} if os.name == "nt"
+                     else {"start_new_session": True, "preexec_fn": lambda: os.nice(10)})
     spawn([str(python), str(ROOT / "glasses.py"), *args], cwd=str(ROOT), stdin=subprocess.DEVNULL,
           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, **options)
 

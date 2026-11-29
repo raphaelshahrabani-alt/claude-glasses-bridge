@@ -433,7 +433,15 @@ class VoiceAgent(Agent):
             yield event
 
 
+def always_free() -> float:
+    """The load this worker reports to LiveKit. By default it is the PC's processor use, and above 70% LiveKit gives
+    the call to no one ("waiting for agent") until it drops. These glasses have one owner and nobody else to hand a
+    call to, so they always answer, however busy the PC is with other things (an update, a review, a build)."""
+    return 0.0
+
+
 server = AgentServer(
+    load_fnc=always_free,
     # One call at a time; each idle process waiting for a call costs memory.
     num_idle_processes=int(os.environ.get("GLASSES_IDLE_PROCESSES", "1")),
     # After a hang-up, unfinished work keeps going and is told on the next call.

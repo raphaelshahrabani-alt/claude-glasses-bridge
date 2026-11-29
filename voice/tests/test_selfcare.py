@@ -915,3 +915,24 @@ class PartWayTest(unittest.TestCase):
             with mock.patch.object(git_, "ok", lambda *a, **k: True):
                 check = selfcode.check_change(git_, PY, "base1", Path(tmp) / "data", run=run)
             self.assertEqual(list(check.new_failures), ["t.new"])
+
+
+class CallsComeFirstTest(unittest.TestCase):
+    def test_the_glasses_always_take_a_call(self):
+        try:
+            import worker
+        except ImportError:
+            self.skipTest("needs livekit-agents (run with the voice worker's Python)")
+        self.assertIs(worker.server.load_fnc, worker.always_free)
+        self.assertEqual(worker.always_free(), 0.0)
+
+    def test_background_work_runs_below_a_call(self):
+        started = []
+        glasses_cli.run_in_background(["improve", "--quiet"], spawn=lambda cmd, **kw: started.append((cmd, kw)))
+        cmd, options = started[0]
+        self.assertEqual(cmd[-2:], ["improve", "--quiet"])
+        if os.name == "nt":
+            self.assertTrue(options["creationflags"] & 0x00004000)  # BELOW_NORMAL_PRIORITY_CLASS
+        else:
+            self.assertTrue(options["start_new_session"])
+            self.assertTrue(callable(options["preexec_fn"]))
