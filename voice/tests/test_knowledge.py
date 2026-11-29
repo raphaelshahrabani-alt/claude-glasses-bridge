@@ -21,7 +21,7 @@ from claude_lane import LaneConfig  # noqa: E402
 from launcher import Launcher  # noqa: E402
 
 sys.path.insert(0, str(HERE))
-from fakes import fake_claude  # noqa: E402
+from fakes import fake_claude, read_log  # noqa: E402
 
 FAKE = fake_claude()
 
@@ -94,7 +94,7 @@ class RefreshTest(unittest.IsolatedAsyncioTestCase):
         self.tmp.cleanup()
 
     def fake_log(self, kind):
-        return [json.loads(line) for line in self.log.read_text().splitlines() if json.loads(line)["kind"] == kind]
+        return [r for r in read_log(self.log) if r["kind"] == kind]
 
     async def test_it_gathers_writes_the_notes_and_refuses_anything_that_changes_something(self):
         said = []

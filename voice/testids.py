@@ -1,7 +1,7 @@
 """Runs the voice program's tests and prints which ones failed, as one JSON line (for selfcode.py, which checks that a
 change to the program breaks nothing before it is kept).
 
-    python testids.py [tests folder]
+    python testids.py [tests folder] [--only test.id ...]
 
 As it goes it also writes, so that a run that dies part way still says where:
 - to stderr, a line before each test (which test was running when it stopped);
@@ -70,8 +70,14 @@ def main(argv: list[str]) -> int:
     faulthandler.enable(sys.__stderr__)  # a hard crash still says where
     if sys.path and Path(sys.path[0] or ".").resolve() == HERE:
         del sys.path[0]  # the tests being checked may be another copy of the program: let them find their own files
+    only = argv[argv.index("--only") + 1:] if "--only" in argv else []
+    argv = argv[:argv.index("--only")] if "--only" in argv else argv
     folder = Path(argv[0]) if argv else HERE / "tests"
-    suite = unittest.defaultTestLoader.discover(str(folder), top_level_dir=str(folder))
+    if only:  # just these tests, by name (a failure tried once more)
+        sys.path.insert(0, str(folder))
+        suite = unittest.defaultTestLoader.loadTestsFromNames(only)
+    else:
+        suite = unittest.defaultTestLoader.discover(str(folder), top_level_dir=str(folder))
     sys.__stdout__.write(LISTED + json.dumps([test.id() for test in _each(suite)]) + "\n")
     sys.__stdout__.flush()
     result = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0, resultclass=Result).run(suite)

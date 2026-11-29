@@ -19,7 +19,7 @@ from brain import ACKS, API_ERRORS, LOOK_FAILED, WORK_HINTS, Brain, BrainConfig,
 from claude_lane import LaneConfig, Permission  # noqa: E402
 
 sys.path.insert(0, str(HERE))
-from fakes import fake_claude  # noqa: E402
+from fakes import fake_claude, read_log  # noqa: E402
 
 FAKE = fake_claude()
 
@@ -66,9 +66,7 @@ class BrainBase(unittest.IsolatedAsyncioTestCase):
         return "".join([piece async for piece in brain.handle(words, look)]).strip()
 
     def fake_log(self, kind=None):
-        if not self.log.exists():
-            return []
-        rows = [json.loads(line) for line in self.log.read_text().splitlines()]
+        rows = read_log(self.log)
         return [r for r in rows if kind is None or r["kind"] == kind]
 
 

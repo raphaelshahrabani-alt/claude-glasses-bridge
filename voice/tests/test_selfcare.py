@@ -96,6 +96,18 @@ class ChangeTest(unittest.TestCase):
         self.assertFalse(selfcode.check_change(self.git, PY, base, self.data).ok)  # doesn't even import
         self.assertEqual(self.git.dirty(), ["voice/a.py"])  # the base was tested in a copy: the files weren't touched
 
+    def test_a_test_that_fails_only_once_is_not_the_changes_fault(self):
+        base = self.git.head()
+        write(self.repo, "voice/tests/test_flaky.py", (
+            "import unittest\nfrom pathlib import Path\nMARK = Path(__file__).with_name('flaky-ran')\n\n"
+            "class FlakyTest(unittest.TestCase):\n    def test_flaky(self):\n        if not MARK.exists():\n"
+            "            MARK.write_text('x')\n            self.fail('only the first time')\n"))
+        check = selfcode.check_change(self.git, PY, base, self.data)
+        self.assertTrue(check.ok, check.problem)  # it failed, was tried again on its own, and passed
+        write(self.repo, "voice/a.py", "VALUE = 2\nOTHER = 0\n")
+        check = selfcode.check_change(self.git, PY, base, self.data)
+        self.assertEqual(list(check.new_failures), ["test_a.ATest.test_value"])  # fails every time: it counts
+
     def test_save_keeps_a_tested_change_and_asks_for_a_restart(self):
         base = self.git.head()
         write(self.repo, "voice/a.py", "VALUE = 1\nOTHER = 0\nNEW = 3\n")

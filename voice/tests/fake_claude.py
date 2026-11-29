@@ -31,8 +31,14 @@ def out(message):
 
 def record(kind, value):
     if log_path:
-        with open(log_path, "a") as f:
-            f.write(json.dumps({"pid": os.getpid(), "kind": kind, "value": value}) + "\n")
+        # One write per line, appended: several stand-ins log to the same file at once, and a line written in
+        # pieces could be read half-done (on Windows, a buffered file is written in pieces).
+        line = (json.dumps({"pid": os.getpid(), "kind": kind, "value": value}) + "\n").encode("utf-8")
+        fd = os.open(log_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        try:
+            os.write(fd, line)
+        finally:
+            os.close(fd)
 
 
 def event(e):

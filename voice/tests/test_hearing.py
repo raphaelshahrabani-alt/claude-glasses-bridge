@@ -162,7 +162,7 @@ class SpeakableTest(unittest.TestCase):
                          "Up 50 percent and growing to good number 12, about about 5 minutes.")
 
     def test_plain_prose_is_untouched(self):
-        for text in ("Hey Raph, your inbox has two new emails. Nothing urgent, e.g. nothing from clients.",
+        for text in ("Hey Sam, your inbox has two new emails. Nothing urgent, e.g. nothing from clients.",
                      "Call 24/7 and/or Dr. Smith at 3.5 percent.", "Okay, going ahead."):
             self.assertEqual(speech.speakable(text), text)
 

@@ -1,4 +1,5 @@
 """Helpers the tests share (not tests themselves)."""
+import json
 import os
 import sys
 import tempfile
@@ -18,3 +19,19 @@ def fake_claude() -> str:
     wrapper = folder / f"claude-{os.getpid()}.cmd"
     wrapper.write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
     return str(wrapper)
+
+
+def read_log(path: Path) -> list[dict]:
+    """The stand-in's log, one record per line. A line another stand-in is still writing is left out (the next read
+    has it)."""
+    rows = []
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return rows
+    for line in text.splitlines():
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            continue
+    return rows

@@ -157,15 +157,20 @@ LISTED = "@@LISTED@@"
 
 
 def run_tests(python: str, tests: Path, data_dir: Path | None = None, run: Callable[..., Any] = subprocess.run,
-              timeout: float = TESTS_TIMEOUT_S, save_to: Path | None = None) -> TestRun | None:
+              timeout: float = TESTS_TIMEOUT_S, save_to: Path | None = None, only: list[str] | None = None
+              ) -> TestRun | None:
     """Runs the tests in a folder. None if they couldn't be started at all; a TestRun with stopped_at if they died
     part way (with what failed until then). save_to keeps everything they printed, for a closer look."""
     scratch = Path(tempfile.mkdtemp(prefix="glasses-tests-"))
     env = dict(os.environ)
     env["GLASSES_DATA_DIR"] = str(scratch)  # the tests must never touch the real settings, notes or logs
     env["PYTHONUTF8"] = "1"
+    # Compiled files go to a fresh folder for each run: a file changed within the same second, to the same size, would
+    # otherwise be read from its old compiled copy, and the tests would check the old code.
+    env["PYTHONPYCACHEPREFIX"] = str(scratch / "pycache")
     try:
-        done = run([python, "-X", "faulthandler", str(Path(__file__).resolve().parent / "testids.py"), str(tests)],
+        done = run([python, "-X", "faulthandler", str(Path(__file__).resolve().parent / "testids.py"), str(tests),
+                    *(["--only", *only] if only else [])],
                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=env,
                    cwd=str(tests.parent), stdin=subprocess.DEVNULL, **HIDDEN)
     except subprocess.TimeoutExpired as err:
@@ -310,6 +315,12 @@ def check_change(git: Git, python: str, base: str, data_dir: Path, run: Callable
         passed_before = set(before.started) - {before.stopped_at}
         existed = set(before.listed)
         new = {name: why for name, why in new.items() if name in passed_before or (existed and name not in existed)}
+    if new and len(new) <= 20:
+        # A test can fail once for reasons of timing on a busy PC. Try the new failures again, on their own: only
+        # those that fail again count.
+        again = run_tests(python, git.root / "voice" / "tests", run=run, only=sorted(new))
+        if again is not None and not again.stopped_at and again.ran >= len(new):
+            new = {name: why for name, why in new.items() if name in again.failed}
     if new:
         return Check(False, f"{len(new)} test(s) that passed before now fail", new, after.ran)
     return Check(True, ran=after.ran)
