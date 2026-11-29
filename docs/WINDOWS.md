@@ -304,7 +304,7 @@ reach the PC, and runs a short live test. Anything wrong gets a ✗ and the fix.
 | `glasses status` | what's running |
 | `glasses logs` | the end of the voice log (`glasses logs gateway` for the login service) |
 | `glasses pick-voice` | hear the ElevenLabs voices and pick one |
-| `glasses pick-voice free` | hear Deepgram's voices (paid from Deepgram's free credit, the same key as the hearing) and pick one, for example Draco, a calm British man. It then always speaks instead of ElevenLabs, which helps when ElevenLabs is out of credits |
+| `glasses pick-voice free` | hear Deepgram's voices (paid from Deepgram's free credit, the same key as the hearing) and pick one, for example Jack, a lively British man, or Draco, a calm one. While one plays, `f` makes it faster and `s` slower. It then always speaks instead of ElevenLabs, which helps when ElevenLabs is out of credits. On a call, "talk faster" or "slow down" changes the speed too |
 | `glasses livekit` | enter your LiveKit address, key and secret again (see below) |
 | `glasses doctor` | check everything |
 | `glasses update` | get the newest version (instead of `git pull`) |

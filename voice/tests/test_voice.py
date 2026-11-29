@@ -229,6 +229,14 @@ class BackupVoiceTest(unittest.IsolatedAsyncioTestCase):
             tts = worker.make_tts()
             self.assertEqual(type(tts).__module__, "livekit.plugins.deepgram.tts")
             self.assertEqual(tts._opts.model, "aura-2-draco-en")
+            # a newer, livelier Flux voice, a little faster
+            os.environ.update({"GLASSES_DEEPGRAM_VOICE": "flux-jack-en", "GLASSES_VOICE_SPEED": "1.12"})
+            tts = worker.make_tts()
+            self.assertEqual(type(tts).__name__, "TTSv2")
+            self.assertEqual((tts._opts.model, tts._opts.speed), ("flux-jack-en", 1.1))
+            self.assertEqual([worker.voice_speed(v) for v in ("", "1", "9", "0.2", "1.33", "x")],
+                             [None, None, 1.5, 0.7, 1.35, None])
+            os.environ.pop("GLASSES_VOICE_SPEED")
             os.environ.pop("GLASSES_ELEVENLABS")
             self.assertEqual(type(worker.make_tts()).__name__, "FallbackAdapter")
         finally:

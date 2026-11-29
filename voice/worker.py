@@ -251,11 +251,29 @@ ELEVENLABS_VOICE = "cjVigY5qzO86Huf0OWal"
 DEFAULT_TTS = "cartesia/sonic-3:9626c31c-bec5-4cca-baa8-f8ba9e84c8bc"
 
 
+def voice_speed(raw: str | None) -> float | None:
+    """GLASSES_VOICE_SPEED as Deepgram takes it: 0.7 to 1.5, in steps of 0.05 (1.0, or unset, is the normal rate)."""
+    try:
+        value = float(raw or "")
+    except ValueError:
+        return None
+    value = round(min(1.5, max(0.7, value)) * 20) / 20
+    return None if value == 1.0 else value
+
+
+def deepgram_voice(model: str, speed: float | None):
+    """A Deepgram voice: the newer Flux voices (flux-...-en) are on Deepgram's second voice service, Aura on the first."""
+    from livekit.plugins import deepgram
+
+    if model.startswith("flux-"):
+        return deepgram.TTSv2(model=model, speed=speed)
+    return deepgram.TTS(model=model, speed=speed)
+
+
 def backup_tts():
     if os.environ.get("DEEPGRAM_API_KEY"):
-        from livekit.plugins import deepgram
-
-        return deepgram.TTS(model=os.environ.get("GLASSES_DEEPGRAM_VOICE", "aura-2-thalia-en"))
+        return deepgram_voice(os.environ.get("GLASSES_DEEPGRAM_VOICE", "aura-2-thalia-en"),
+                              voice_speed(os.environ.get("GLASSES_VOICE_SPEED")))
     from livekit.agents import inference
 
     return inference.TTS.from_model_string(os.environ.get("GLASSES_TTS", DEFAULT_TTS))

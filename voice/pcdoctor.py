@@ -334,7 +334,7 @@ def check(launcher: Launcher, quick: bool = False, report: Report | None = None,
     python = venv_python(data)
     eleven = voice_env.get("ELEVEN_API_KEY") or voice_env.get("ELEVENLABS_API_KEY")
     free_voice = (voice_env.get("GLASSES_DEEPGRAM_VOICE") or "aura-2-thalia-en").removeprefix("aura-2-").removeprefix(
-        "aura-").removesuffix("-en").capitalize()
+        "aura-").removeprefix("flux-").removesuffix("-en").capitalize()
     if eleven and voice_env.get("GLASSES_ELEVENLABS") == "0" and has("DEEPGRAM_API_KEY"):
         report.ok(f"the voice is Deepgram's {free_voice} (ElevenLabs is turned off; glasses pick-voice turns it back on)")
     elif eleven:

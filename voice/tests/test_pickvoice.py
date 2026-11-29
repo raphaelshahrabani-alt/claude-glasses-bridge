@@ -184,7 +184,7 @@ class FreeVoiceTest(unittest.TestCase):
         pickvoice.DATA_DIR = self.dir
         self.saved_env = {k: os.environ.pop(k, None) for k in ("DEEPGRAM_API_KEY", "GLASSES_DEEPGRAM_VOICE")}
         (self.dir / "voice.env").write_text("DEEPGRAM_API_KEY=dg_key\nELEVEN_API_KEY=sk_test\n")
-        self.requests, self.played, self.fail = [], [], {}
+        self.requests, self.played, self.fail, self.queries = [], [], {}, []
 
     def tearDown(self):
         pickvoice.DATA_DIR = self.old
@@ -194,7 +194,11 @@ class FreeVoiceTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def opener(self, request, timeout=0):
-        model = request.full_url.split("model=")[1]
+        import urllib.parse
+
+        query = dict(urllib.parse.parse_qsl(request.full_url.split("?")[1]))
+        model = query["model"]
+        self.queries.append(query)
         self.requests.append((request.full_url.split("?")[0], request.get_header("Authorization"), model,
                               json.loads(request.data)["text"]))
         if model in self.fail:
@@ -213,9 +217,9 @@ class FreeVoiceTest(unittest.TestCase):
         return code, out.getvalue()
 
     def test_hear_draco_and_keep_it(self):
-        code, out = self.run_main(["1", "y"])
+        code, out = self.run_main(["5", "y"])
         self.assertEqual(code, 0)
-        self.assertIn("1. Draco: British man", out)
+        self.assertIn("5. Draco: British man", out)
         self.assertIn("(current)", out)  # Thalia, the backup voice until now
         self.assertEqual(self.requests[0][:3], ("https://api.deepgram.com/v1/speak", "Token dg_key", "aura-2-draco-en"))
         self.assertEqual(self.played, [b"ID3-aura-2-draco-en"])
@@ -224,13 +228,28 @@ class FreeVoiceTest(unittest.TestCase):
                          "GLASSES_ELEVENLABS=0\n")
         self.assertIn("glasses restart", out)
 
+    def test_a_livelier_newer_voice_made_faster(self):
+        code, out = self.run_main(["1", "f", "f", "s", "y"])
+        self.assertEqual(code, 0)
+        self.assertIn("1. Jack: British man, from Deepgram's newest", out)
+        self.assertEqual(self.requests[0][:3], ("https://api.deepgram.com/v2/speak", "Token dg_key", "flux-jack-en"))
+        self.assertEqual(self.queries[0], {"model": "flux-jack-en", "encoding": "mp3"})  # normal speed: not sent
+        self.assertEqual([q.get("speed") for q in self.queries[1:]], ["1.10", "1.20", "1.10"])
+        self.assertIn("Saved Jack at speed 1.10", out)
+        self.assertEqual(pickvoice._current("GLASSES_VOICE_SPEED"), "1.10")
+        self.assertEqual(pickvoice._current("GLASSES_DEEPGRAM_VOICE"), "flux-jack-en")
+        # back at normal speed, the setting goes
+        code, out = self.run_main(["1", "s", "y"])
+        self.assertNotIn("speed", self.queries[-1])
+        self.assertIsNone(pickvoice._current("GLASSES_VOICE_SPEED"))
+
     def test_one_by_name_and_a_refusal(self):
         self.fail["aura-2-odd-en"] = urllib.error.HTTPError("u", 400, "bad", {}, io.BytesIO(b'{"err_msg": "No such model"}'))
         code, out = self.run_main([], argv=("free", "aura-2-odd-en"))
         self.assertEqual(code, 1)
         self.assertIn("Couldn't make a sample of aura-2-odd-en: No such model.", out)
         self.fail["aura-2-draco-en"] = urllib.error.HTTPError("u", 402, "pay", {}, io.BytesIO(b"{}"))
-        code, out = self.run_main(["1", "q"])
+        code, out = self.run_main(["5", "q"])
         self.assertIn("out of credit", out)
         self.assertNotIn("GLASSES_ELEVENLABS", (self.dir / "voice.env").read_text())
 

@@ -754,6 +754,8 @@ TUNABLE: dict[str, tuple[str, Any]] = {
                                 "(default 1.2)", (0.3, 4.0)),
     "GLASSES_CAMERA_KEEP_S": ("seconds the camera stays on after a look, for follow-up questions (default 15)",
                               (0, 60)),
+    "GLASSES_VOICE_SPEED": ("how fast the Deepgram voice talks (1.0 is normal; 1.15 is brisk; only for the free "
+                            "Deepgram voices, not ElevenLabs)", (0.7, 1.5)),
     "GLASSES_LOOK_QUICK": ("1: the quick voice answers simple picture questions; 0: every picture goes to the work "
                            "model (default 1)", ("0", "1")),
 }
