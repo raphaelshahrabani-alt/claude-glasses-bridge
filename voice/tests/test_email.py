@@ -249,7 +249,8 @@ class EmailCliTest(unittest.TestCase):
                          ("Partner@Gmail.com", "gmail", "imap.gmail.com", "Alex"))
         # app passwords are shown in groups of four; the spaces aren't part of it
         self.assertEqual(self.store.password("Partner@Gmail.com"), "abcdefghijklmnop")
-        self.assertEqual(oct(os.stat(self.store.secrets_file).st_mode & 0o777), "0o600")
+        if os.name != "nt":  # Windows has no owner-only permission bits
+            self.assertEqual(oct(os.stat(self.store.secrets_file).st_mode & 0o777), "0o600")
 
     def test_a_stray_ctrl_v_character_does_not_spoil_an_app_password(self):
         self.assertEqual(self.run_cli("add", "me@gmail.com", password="abcd efgh ijkl mnop\x16"), 0)

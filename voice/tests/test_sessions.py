@@ -1,6 +1,7 @@
 """Past Claude Code sessions as short summaries: reading them, hiding secrets, moving them to the PC."""
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -124,7 +125,10 @@ class ReadingTest(unittest.TestCase):
         real = Path.home
         Path.home = classmethod(lambda cls: self.root)  # the "home" of this test
         (self.root / ".claude").mkdir()
-        (self.root / ".claude" / "projects").symlink_to(self.root / "projects")
+        try:
+            (self.root / ".claude" / "projects").symlink_to(self.root / "projects")
+        except OSError:  # Windows allows folder shortcuts only in developer mode: a copy does as well here
+            shutil.copytree(self.root / "projects", self.root / ".claude" / "projects")
         try:
             self.assertEqual(sessions.main(["export", str(self.root / "pcout"), "--zip"]), 0)
         finally:
@@ -212,7 +216,8 @@ class BothMachinesTest(unittest.TestCase):
         data = plistlib.loads(sessions.schedule_plist(Path("/Users/me/Google Drive/claude-sessions"), 120, True,
                                                       "/usr/bin/python3", "/x/sessions.py", Path("/tmp/log")))
         self.assertEqual(data["ProgramArguments"], ["/usr/bin/python3", "/x/sessions.py", "export",
-                                                    "/Users/me/Google Drive/claude-sessions", "--days", "120", "--with-config"])
+                                                    str(Path("/Users/me/Google Drive/claude-sessions")), "--days", "120",
+                                                    "--with-config"])
         self.assertEqual(data["StartInterval"], 1800)  # every half hour while the Mac is on
         self.assertNotIn("StartCalendarInterval", data)
         self.assertTrue(data["RunAtLoad"])

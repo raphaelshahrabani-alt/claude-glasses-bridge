@@ -53,7 +53,7 @@ def refresh_path() -> None:
 def setup(launcher: Launcher | None = None, run: Callable[..., "subprocess.CompletedProcess"] = subprocess.run,
           ask: Callable[[str], str] = input, askpass: Callable[[str], str] = keys.read_secret,
           which: Callable[[str], str | None] = shutil.which, windows: bool | None = None,
-          path_refresh: Callable[[], None] = refresh_path) -> int:
+          path_refresh: Callable[[], None] = refresh_path, exists: Callable[[str], bool] = os.path.exists) -> int:
     launcher = launcher or Launcher()
     say = launcher.say
     windows = (os.name == "nt") if windows is None else windows
@@ -80,7 +80,7 @@ def setup(launcher: Launcher | None = None, run: Callable[..., "subprocess.Compl
     if not which("git"):
         todo.append("Git isn't installed: winget install --id Git.Git -e   (then open a new PowerShell window)")
     for exe, package, label, website in WINGET:
-        if which(exe) or (exe == "tailscale" and Path(r"C:\Program Files\Tailscale\tailscale.exe").exists()):
+        if which(exe) or (exe == "tailscale" and exists(r"C:\Program Files\Tailscale\tailscale.exe")):
             say(f"  ✓ {label}")
             continue
         if not (windows and which("winget")):

@@ -99,7 +99,8 @@ class PickVoiceTest(unittest.TestCase):
         method, url, key, body = self.requests[-1]
         self.assertEqual((method, key, body["model_id"]), ("POST", "sk_test", pickvoice.DEFAULT_MODEL))
         self.assertEqual(self.env(), "DEEPGRAM_API_KEY=dg\nELEVEN_API_KEY=sk_test\nGLASSES_WORK_EFFORT=high\nGLASSES_ELEVENLABS_VOICE=v_jess\n")
-        self.assertEqual(oct((self.dir / "voice.env").stat().st_mode & 0o777), "0o600")
+        if os.name != "nt":  # Windows has no owner-only permission bits
+            self.assertEqual(oct((self.dir / "voice.env").stat().st_mode & 0o777), "0o600")
 
     def test_keep_looking_then_replace_an_earlier_choice(self):
         (self.dir / "voice.env").write_text("GLASSES_ELEVENLABS_VOICE=old_voice\nELEVEN_API_KEY=sk_test\n")

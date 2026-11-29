@@ -695,7 +695,8 @@ class SetupTest(unittest.TestCase):
             return name if name in present else None
 
         return setup_pc.setup(launcher, run=run, ask=lambda p: next(answers), askpass=lambda p: next(hidden),
-                              which=which, windows=True, path_refresh=lambda: None)
+                              which=which, windows=True, path_refresh=lambda: None,
+                              exists=lambda path: False)  # not this PC's own Tailscale: the stand-in decides
 
     def test_a_fresh_pc(self):
         launcher = Launcher(data_dir=self.root / "data", visionclaw=self.root / "VisionClaw", root=HERE.parent.parent,
@@ -719,7 +720,8 @@ class SetupTest(unittest.TestCase):
         # Claude Code isn't installed, and setup says how, rather than running a downloaded script itself
         self.assertEqual(code, 1)
         self.assertTrue(any("irm https://claude.ai/install.ps1 | iex" in s for s in self.said))
-        self.assertEqual(oct((launcher.visionclaw / "gateway" / ".env").stat().st_mode & 0o777), "0o600")
+        if os.name != "nt":  # Windows has no owner-only permission bits
+            self.assertEqual(oct((launcher.visionclaw / "gateway" / ".env").stat().st_mode & 0o777), "0o600")
 
     def test_running_it_again_does_nothing_it_already_did(self):
         launcher = Launcher(data_dir=self.root / "data", visionclaw=self.root / "VisionClaw", root=HERE.parent.parent,
