@@ -147,10 +147,13 @@ class TestRun:
     failed: dict[str, str] = field(default_factory=dict)
     stopped_at: str = ""  # the test that was running when the run died (a crash or a hang), if it didn't finish
     detail: str = ""  # why it didn't finish, in a line
+    started: list[str] = field(default_factory=list)  # for a run that died: the tests that had started
+    listed: list[str] = field(default_factory=list)  # for a run that died: every test there was
 
 
 RUN = "@@RUN@@"
 FAILED = "@@FAILED@@"
+LISTED = "@@LISTED@@"
 
 
 def run_tests(python: str, tests: Path, data_dir: Path | None = None, run: Callable[..., Any] = subprocess.run,
@@ -194,7 +197,15 @@ def run_tests(python: str, tests: Path, data_dir: Path | None = None, run: Calla
             failed[name.strip()] = why.strip()
     if not started:
         return None
-    return TestRun(len(started), failed, stopped_at=started[-1], detail=why_it_stopped(stderr, done.returncode))
+    listed: list[str] = []
+    for line in stdout.splitlines():
+        if line.startswith(LISTED):
+            try:
+                listed = [str(name) for name in json.loads(line[len(LISTED):])]
+            except ValueError:
+                pass
+    return TestRun(len(started), failed, stopped_at=started[-1], detail=why_it_stopped(stderr, done.returncode),
+                   started=started, listed=listed)
 
 
 def why_it_stopped(stderr: str, code: int) -> str:
@@ -254,7 +265,8 @@ def check_change(git: Git, python: str, base: str, data_dir: Path, run: Callable
     def at_base() -> TestRun | None:
         if base in cache:
             entry = cache[base]
-            return TestRun(int(entry.get("ran", 0)), dict(entry.get("failed", {})), entry.get("stopped_at", ""))
+            return TestRun(int(entry.get("ran", 0)), dict(entry.get("failed", {})), entry.get("stopped_at", ""),
+                           started=list(entry.get("started", [])), listed=list(entry.get("listed", [])))
         copy = Path(tempfile.mkdtemp(prefix="glasses-base-")) / "copy"
         try:
             if not git.ok("worktree", "add", "--detach", "-f", str(copy), base, timeout=300):
@@ -272,7 +284,9 @@ def check_change(git: Git, python: str, base: str, data_dir: Path, run: Callable
         before_job, after_job = pool.submit(at_base), pool.submit(now)
         before, after = before_job.result(), after_job.result()
     if before is not None and base not in cache:
-        entry = {"ran": before.ran, "failed": before.failed, "stopped_at": before.stopped_at}
+        entry: dict[str, Any] = {"ran": before.ran, "failed": before.failed, "stopped_at": before.stopped_at}
+        if before.stopped_at:
+            entry.update(started=before.started, listed=before.listed)
         cache = {base: entry, **dict(list(cache.items())[:20])}
         _write_json(cache_path, cache)
     if after is None and before is None:
@@ -290,6 +304,12 @@ def check_change(git: Git, python: str, base: str, data_dir: Path, run: Callable
     if after.ran == 0:
         return Check(False, "no tests were found")
     new = {name: why for name, why in after.failed.items() if name not in (before.failed if before else {})}
+    if before is not None and before.stopped_at:
+        # The old version's tests died part way (at a test that kills or hangs on this PC), so tests after that one
+        # never ran there: their failing now says nothing about this change. A test that is new does count.
+        passed_before = set(before.started) - {before.stopped_at}
+        existed = set(before.listed)
+        new = {name: why for name, why in new.items() if name in passed_before or (existed and name not in existed)}
     if new:
         return Check(False, f"{len(new)} test(s) that passed before now fail", new, after.ran)
     return Check(True, ran=after.ran)

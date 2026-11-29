@@ -876,3 +876,42 @@ class TestRunnerTest(unittest.TestCase):
             self.assertEqual(glasses_cli.improve_command(["tests"], launcher, say=said.append,
                                                          git=selfcode.Git(Path(self.tmp.name))), 0)
         self.assertIn("✓ All 1 tests passed.", said)
+
+
+class PartWayTest(unittest.TestCase):
+    """The old version's tests died part way on this PC: only what they got through counts against a change."""
+
+    def test_tests_that_never_ran_before_dont_block_a_change_but_new_ones_do(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            listed = ["t.a", "t.b", "t.crash", "t.c"]
+
+            def output(listed, started, failed, done):
+                out = "@@LISTED@@" + json.dumps(listed) + "\n" + "".join(f"@@FAILED@@{n}\twhy\n" for n in failed)
+                if done:
+                    out += "@@TESTS@@" + json.dumps({"ran": len(started), "failed": {n: "why" for n in failed}}) + "\n"
+                return out, "".join(f"@@RUN@@{n}\n" for n in started)
+
+            runs = {}
+
+            def run(cmd, **kw):
+                which = "before" if "glasses-base-" in str(cmd[-1]) else "after"
+                out, err = runs[which]
+                return subprocess.CompletedProcess(cmd, 0 if which == "after" else 1, out, err)
+
+            git_ = selfcode.Git(Path(tmp))
+            runs["before"] = output(listed, ["t.a", "t.b", "t.crash"], ["t.a"], done=False)
+            # after the fix: no crash, t.c (never ran before) fails, and so does t.a (failed before too)
+            runs["after"] = output(listed, listed, ["t.a", "t.c"], done=True)
+            with mock.patch.object(git_, "ok", lambda *a, **k: True):
+                check = selfcode.check_change(git_, PY, "base1", Path(tmp) / "data", run=run)
+            self.assertTrue(check.ok, check.problem)
+            # a test that passed before now fails: that counts
+            runs["after"] = output(listed, listed, ["t.a", "t.b"], done=True)
+            with mock.patch.object(git_, "ok", lambda *a, **k: True):
+                check = selfcode.check_change(git_, PY, "base1", Path(tmp) / "data", run=run)  # from the cache
+            self.assertEqual(list(check.new_failures), ["t.b"])
+            # a brand-new test that fails: that counts too
+            runs["after"] = output(listed + ["t.new"], listed + ["t.new"], ["t.new"], done=True)
+            with mock.patch.object(git_, "ok", lambda *a, **k: True):
+                check = selfcode.check_change(git_, PY, "base1", Path(tmp) / "data", run=run)
+            self.assertEqual(list(check.new_failures), ["t.new"])

@@ -11,6 +11,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE))
+
+from fakes import fake_claude  # noqa: E402
 
 try:
     from livekit.agents import Agent, AgentSession
@@ -28,7 +31,7 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
         os.environ["FAKE_CLAUDE_LOG"] = str(self.dir / "fake.log")
-        lane = LaneConfig(cwd=str(self.dir), claude=str(HERE / "fake_claude.py"))
+        lane = LaneConfig(cwd=str(self.dir), claude=fake_claude())
         self.brain = Brain(BrainConfig(lane=lane, data_dir=self.dir / "data"))
         await self.brain.start()
         self.session = AgentSession(
@@ -67,8 +70,8 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
         await self.session.aclose()
         self.brain.config.finish_after_hangup_s = 0.1
         await self.brain.close()
-        lane = LaneConfig(cwd=str(self.dir), claude=str(HERE / "fake_claude.py"))
-        talk = LaneConfig(cwd=str(self.dir), claude=str(HERE / "fake_claude.py"), talk_only=True)
+        lane = LaneConfig(cwd=str(self.dir), claude=fake_claude())
+        talk = LaneConfig(cwd=str(self.dir), claude=fake_claude(), talk_only=True)
         self.brain = Brain(BrainConfig(lane=lane, talk=talk, data_dir=self.dir / "data2"))
         await self.brain.start()
         self.spoken = []

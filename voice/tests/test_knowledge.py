@@ -20,7 +20,10 @@ import refresh  # noqa: E402
 from claude_lane import LaneConfig  # noqa: E402
 from launcher import Launcher  # noqa: E402
 
-FAKE = str(HERE / "fake_claude.py")
+sys.path.insert(0, str(HERE))
+from fakes import fake_claude  # noqa: E402
+
+FAKE = fake_claude()
 
 
 class NotesTest(unittest.TestCase):

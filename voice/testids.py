@@ -22,6 +22,7 @@ HERE = Path(__file__).resolve().parent
 MARK = "@@TESTS@@"
 RUN = "@@RUN@@"
 FAILED = "@@FAILED@@"
+LISTED = "@@LISTED@@"
 PER_TEST_S = float(os.environ.get("GLASSES_TEST_TIMEOUT_S", "180"))
 
 
@@ -57,12 +58,22 @@ class Result(unittest.TextTestResult):
         super().addFailure(test, err)
 
 
+def _each(suite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from _each(item)
+        else:
+            yield item
+
+
 def main(argv: list[str]) -> int:
     faulthandler.enable(sys.__stderr__)  # a hard crash still says where
     if sys.path and Path(sys.path[0] or ".").resolve() == HERE:
         del sys.path[0]  # the tests being checked may be another copy of the program: let them find their own files
     folder = Path(argv[0]) if argv else HERE / "tests"
     suite = unittest.defaultTestLoader.discover(str(folder), top_level_dir=str(folder))
+    sys.__stdout__.write(LISTED + json.dumps([test.id() for test in _each(suite)]) + "\n")
+    sys.__stdout__.flush()
     result = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0, resultclass=Result).run(suite)
     failed = {}
     for test, trace in result.failures + result.errors:

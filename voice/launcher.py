@@ -367,7 +367,7 @@ class Launcher:
         for name in ("voice", "gateway"):
             info = self.info(name)
             if info:
-                kill_tree(int(info["pid"]))
+                self.kill(int(info["pid"]))
                 stopped.append(name)
             self.pid_file(name).unlink(missing_ok=True)
         if self.port_open(GATEWAY_PORT) and "gateway" not in stopped:

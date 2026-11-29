@@ -18,7 +18,10 @@ sys.path.insert(0, str(HERE.parent))
 from brain import ACKS, API_ERRORS, LOOK_FAILED, WORK_HINTS, Brain, BrainConfig, CallLog, wants_look, yes_no  # noqa: E402
 from claude_lane import LaneConfig, Permission  # noqa: E402
 
-FAKE = str(HERE / "fake_claude.py")
+sys.path.insert(0, str(HERE))
+from fakes import fake_claude  # noqa: E402
+
+FAKE = fake_claude()
 
 
 async def until(condition, timeout=5.0):

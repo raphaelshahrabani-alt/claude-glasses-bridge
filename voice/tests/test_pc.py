@@ -243,8 +243,12 @@ class LauncherTest(unittest.TestCase):
                 gateway_up["up"] = True
             return os.getpid()  # a pid that is certainly alive
 
+        # Its stand-in processes are this test run itself (os.getpid()): stopping them for real would end the tests
+        # (on Windows, taskkill does).
+        self.killed = []
         return Launcher(data_dir=data, visionclaw=vc, root=HERE.parent.parent, base_env={"PATH": "x", "KEEP": "env"},
-                        say=self.said.append, spawn=spawn, port_open=lambda p: gateway_up["up"], sleep=lambda s: None)
+                        say=self.said.append, spawn=spawn, port_open=lambda p: gateway_up["up"], sleep=lambda s: None,
+                        kill=self.killed.append)
 
     def test_worker_env(self):
         data, vc = make_install(self.root)
