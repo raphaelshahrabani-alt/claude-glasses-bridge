@@ -1,4 +1,5 @@
-"""`glasses improve`: every night the assistant goes over the day's calls and gets better by itself.
+"""`glasses improve`: a few minutes after each call (and once more at night) the assistant goes over its calls and
+gets better by itself.
 
 Claude Code reads what happened (what it heard and how sure it was, what was said, the errors, how long the user
 waited) and then, following self.md:
@@ -50,7 +51,7 @@ def yourself(root: Path, data_dir: Path, python: str) -> str:
     proposal = selfcode.read_proposal(data_dir)
     waiting = ""
     if proposal:
-        waiting = (f"\n- A fix from the nightly review is waiting for the user's yes: {proposal['summary']} If they "
+        waiting = (f"\n- A fix from your review of the calls is waiting for the user's yes: {proposal['summary']} If they "
                    "agree (\"apply the fix\", \"yes, do it\"), run `glasses improve apply`, then "
                    "`glasses restart --when-free`, and tell them it works from the next call. If they say no, run "
                    "`glasses improve drop`.")
@@ -234,7 +235,7 @@ def evidence(data_dir: Path, since: float, now: float, max_chars: int = EVIDENCE
             learned[name] = ""
     history = selfcode.read_history(data_dir, 10)
     sections = [
-        f"# Evidence for the nightly review\n\nFrom {datetime.fromtimestamp(since):%Y-%m-%d %H:%M} to "
+        f"# Evidence for the review of your calls\n\nFrom {datetime.fromtimestamp(since):%Y-%m-%d %H:%M} to "
         f"{datetime.fromtimestamp(now):%Y-%m-%d %H:%M}: {count} call(s).",
         "## What was done with what the user said\n\n" + (", ".join(f"{k}: {v}" for k, v in sorted(counts.items()))
                                                           or "nothing was heard"),
@@ -273,8 +274,8 @@ class ReviewResult:
     seconds: float = 0.0
 
 
-PROMPT = ("This is the nightly review. Read the evidence in {evidence} and follow the nightly review part of "
-          "{self_md}. Nobody is listening and nobody can approve anything.")
+PROMPT = ("This is the review of your calls. Read the evidence in {evidence} and follow \"The review of your calls\" "
+          "in {self_md}. Nobody is listening and nobody can approve anything.")
 
 
 def instructions(data_dir: Path, root: Path, python: str, persona: str) -> str:
@@ -342,7 +343,7 @@ async def run_review(
     has_git = git.available()
     base = git.head() if has_git else ""
     if has_git:
-        git.stash(f"glasses: unsaved changes before the nightly review, {selfcode.stamp(now)}")
+        git.stash(f"glasses: unsaved changes before the review, {selfcode.stamp(now)}")
     env_file = data_dir / "voice.env"
     settings_before = envfile.read(env_file)
     learned_before = _snapshot(data_dir)
@@ -357,7 +358,7 @@ async def run_review(
     try:
         await lane.start()
         turn = await lane.ask(PROMPT.format(evidence=evidence_file.as_posix(),
-                                            self_md=(root / "voice" / "self.md").as_posix()), "nightly review")
+                                            self_md=(root / "voice" / "self.md").as_posix()), "review of the calls")
 
         async def follow() -> None:
             async for event in turn.events():
@@ -368,8 +369,8 @@ async def run_review(
                     if result.tools % 10 == 1:
                         say(f"  ...working ({result.tools} steps so far)")
                 elif isinstance(event, Permission):
-                    await lane.answer(event, False, "This is the unattended nightly review, so nothing that needs "
-                                                    "approval is allowed. Skip it and carry on.")
+                    await lane.answer(event, False, "This is the unattended review of your calls, so nothing that "
+                                                    "needs approval is allowed. Skip it and carry on.")
                 elif isinstance(event, ApiError):
                     result.problem = f"Claude Code said: {event.text[:200]}"
                 elif isinstance(event, Done):
@@ -414,11 +415,11 @@ async def run_review(
             out.rejected = (f"it changed {', '.join(blocked)}, which it may not" if blocked
                             else f"its code change failed the tests: {verdict.problem}")
             if git.dirty():
-                git.commit_all("self (rejected): nightly review change")
+                git.commit_all("self (rejected): change from the review")
             git.branch(f"self-rejected-{selfcode.stamp(now)}", "HEAD")
             git.reset_hard(base)
         else:
-            out.proposal = selfcode.hold_as_proposal(git, data_dir, base, fix or "a fix from the nightly review")
+            out.proposal = selfcode.hold_as_proposal(git, data_dir, base, fix or "a fix from the review of the calls")
 
     out.seconds = time.monotonic() - started
     _finish(data_dir, now, out)
@@ -453,7 +454,7 @@ def _finish(data_dir: Path, now: float, out: ReviewResult) -> None:
     """The report to read, the news for the next call, the history."""
     folder = selfcode.self_dir(data_dir) / "reports"
     folder.mkdir(parents=True, exist_ok=True)
-    lines = [f"# Nightly review, {datetime.fromtimestamp(now):%Y-%m-%d %H:%M}", ""]
+    lines = [f"# Review of the calls, {datetime.fromtimestamp(now):%Y-%m-%d %H:%M}", ""]
     if out.problem:
         lines.append(f"Problem: {out.problem}")
     if out.learned:
@@ -472,11 +473,11 @@ def _finish(data_dir: Path, now: float, out: ReviewResult) -> None:
         spoken = (spoken + " " if spoken else "") + (f"I also prepared a fix: {out.proposal['summary'].rstrip('.')}. "
                                                      "Say \"apply the fix\" if you want it.")
     if spoken:
-        selfcode.add_news(data_dir, "Overnight I went over our calls. " + spoken
-                          if not spoken.lower().startswith(("overnight", "last night")) else spoken)
+        selfcode.add_news(data_dir, "I went over our last call. " + spoken
+                          if not spoken.lower().startswith(("i went over", "overnight", "last night")) else spoken)
     if out.learned or out.put_back:
         selfcode.add_history(data_dir, "learned", ", ".join(out.learned + [f"put back {n}" for n in out.put_back]))
-        selfcode.request_restart(data_dir, "the nightly review changed what it knows")
+        selfcode.request_restart(data_dir, "the review changed what it knows")
     # A review that failed leaves its calls for the next one.
     until = now if out.ok else float(last_review(data_dir).get("reviewed_until", 0) or 0) or None
     _record(data_dir, now, {"ok": out.ok, "problem": out.problem, "learned": out.learned, "put_back": out.put_back,

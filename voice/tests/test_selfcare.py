@@ -518,7 +518,7 @@ class ReviewTest(unittest.TestCase):
         self.assertNotIn("WAIT", (self.repo / "voice/a.py").read_text())
         self.assertEqual(selfcode.read_proposal(self.data)["summary"], "The camera waits longer.")
         news = selfcode.take_news(self.data)
-        self.assertEqual(news, ["Overnight I went over our calls. I learned to spell Globex. I also prepared a fix: "
+        self.assertEqual(news, ["I went over our last call. I learned to spell Globex. I also prepared a fix: "
                                 "The camera waits longer. Say \"apply the fix\" if you want it."])
         self.assertTrue(selfcode.restart_pending(self.data))  # so the new words and lessons are used
         report = next((self.data / "self" / "reports").glob("*.md")).read_text()
@@ -585,8 +585,8 @@ class CommandTest(unittest.TestCase):
         text = "\n".join(self.said)
         self.assertIn("Learned or changed by itself: keyterms.txt", text)
         self.assertIn("Fix prepared, waiting for your yes: Shorter answers.", text)
-        self.assertIn("Going over the calls", (self.data / "self" / "nightly.log").read_text())
-        self.assertFalse((self.data / "self" / "improve.lock").exists())
+        self.assertIn("Going over the calls", (self.data / "self" / "auto.log").read_text())
+        self.assertFalse((self.data / "self" / "busy.lock").exists())
 
     def test_history_and_report(self):
         selfcode.add_history(self.data, "code", "the camera waits longer")
@@ -676,7 +676,7 @@ class DoctorTest(unittest.TestCase):
             report = pcdoctor.Report()
             pcdoctor.check_self(report, launcher, git=Remote())
             text = "\n".join(t for _, t, _ in report.lines)
-            self.assertIn("hasn't gone over its calls yet", text)
+            self.assertIn("hasn't gone over a call yet", text)
             self.assertIn("old place on GitHub", text)
             selfcode._write_json(data / "self" / "last-review.json", {"reviewed_until": time.time() - 3 * 3600, "ok": True})
             selfcode._write_json(selfcode.proposal_path(data), {"commit": "abc", "summary": "Shorter answers."})
@@ -721,3 +721,97 @@ class OnACallTest(unittest.TestCase):
         for words in ("can you fix yourself", "remember that I like short answers", "undo that", "update yourself",
                       "yes, apply the fix"):
             self.assertTrue(WORK_HINTS.search(words), words)
+
+
+@unittest.skipUnless(HAS_GIT, "needs git")
+class RightAwayTest(unittest.TestCase):
+    """A new version is fetched as soon as there is one, and a call is gone over a few minutes after it ends."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.root = Path(self.tmp.name)
+        upstream = make_repo(self.root)
+        self.origin = self.root / "origin.git"
+        subprocess.run(["git", "clone", "-q", "--bare", str(upstream), str(self.origin)], check=True)
+        self.pc = self.root / "pc"
+        subprocess.run(["git", "clone", "-q", str(self.origin), str(self.pc)], check=True)
+        self.git = selfcode.Git(self.pc)
+        self.data = self.root / "data"
+        self.data.mkdir()
+        self.launcher = Launcher(data_dir=self.data, root=self.pc, say=lambda s: None)
+        self.spawned = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def release(self):
+        dev = self.root / "dev"
+        if not dev.exists():
+            subprocess.run(["git", "clone", "-q", str(self.origin), str(dev)], check=True)
+        write(dev, "voice/b.py", f"B = {time.time()}\n")
+        git(dev, "add", "-A")
+        git(dev, "commit", "-qm", "new version")
+        git(dev, "push", "-q", "origin", "main")
+
+    def auto(self, now=None):
+        return glasses_cli.automatic(self.launcher, now=now, git=self.git, spawn=self.spawned.append)
+
+    def test_a_new_version_is_fetched_as_soon_as_it_is_out(self):
+        self.assertIsNone(self.auto())
+        self.release()
+        self.assertTrue(selfcode.update_waiting(self.git, self.data))
+        self.assertEqual(self.auto(), "update")
+        self.assertEqual(self.spawned, [["update", "--quiet", "--background"]])
+        # a version that failed its tests on this PC isn't tried again (a newer one would be)
+        newest = git(self.origin, "rev-parse", "main").strip()
+        selfcode._write_json(self.data / "self" / "update.json", {"failed": newest})
+        self.assertFalse(selfcode.update_waiting(self.git, self.data))
+        write(self.data, "voice.env", "GLASSES_AUTO_UPDATE=0\n")
+        self.release()
+        self.assertIsNone(self.auto())
+
+    def test_never_during_a_call_or_when_stopped(self):
+        self.release()
+        marker = selfcode.mark_call(self.data)
+        self.assertIsNone(self.auto())
+        marker.unlink()
+        self.launcher.stopped_flag.write_text("stopped")
+        with mock.patch.object(self.launcher, "boot_time", lambda: None):
+            self.assertIsNone(self.auto())
+        self.assertEqual(self.spawned, [])
+
+    def test_a_call_is_gone_over_a_few_minutes_after_it_ends(self):
+        now = time.time()
+        write(self.data, "calls/today.md", "## Call at 10:00\n")
+        os.utime(self.data / "calls" / "today.md", (now - 60, now - 60))
+        self.assertIsNone(self.auto(now))  # only a minute ago: you might call straight back
+        os.utime(self.data / "calls" / "today.md", (now - 300, now - 300))
+        self.assertEqual(self.auto(now), "review")
+        self.assertEqual(self.spawned, [["improve", "--quiet"]])
+        self.assertIsNone(self.auto(now + 60))  # not again so soon
+        selfcode._write_json(self.data / "self" / "last-review.json", {"reviewed_until": now, "ok": True})
+        self.assertIsNone(self.auto(now + 3600))  # nothing new since that review
+        write(self.data, "voice.env", "GLASSES_REVIEW_AFTER_CALLS=0\n")
+        os.utime(self.data / "calls" / "today.md", (now + 3000, now + 3000))
+        self.assertIsNone(self.auto(now + 3600))
+
+    def test_changes_wait_while_an_update_or_review_runs(self):
+        selfcode._write_json(self.data / "self" / "busy.lock", {"pid": os.getppid(), "at": time.time()})
+        said = []
+        self.assertEqual(glasses_cli.improve_command(["undo"], self.launcher, say=said.append, git=self.git), 1)
+        self.assertIn("Try again in a few minutes", said[0])
+        self.release()
+        self.assertIsNone(self.auto())
+
+    def test_an_update_started_by_itself_says_so_on_the_next_call(self):
+        self.release()
+
+        def run(cmd, **kw):
+            return subprocess.run(cmd, **kw)
+
+        with mock.patch.object(glasses_cli, "_self_python", lambda launcher: PY), \
+                mock.patch.object(self.launcher, "start", lambda **kw: 0):
+            code = glasses_cli.update_command(["--quiet", "--background"], self.launcher, git=self.git, run=run)
+        self.assertEqual(code, 0)
+        self.assertEqual(selfcode.take_news(self.data), ["I updated myself to the newest version: new version."])
+        self.assertIn("Updated", (self.data / "self" / "auto.log").read_text())

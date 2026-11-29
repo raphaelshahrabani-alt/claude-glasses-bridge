@@ -250,17 +250,20 @@ You don't need a developer to fix the glasses. Talk to them:
 
 A change takes effect once you hang up: it restarts by itself within five minutes of no call going on.
 
-**Every night** it can go over the day's calls by itself and get better. Turn that on once:
+**Right away, by itself** (with `glasses autostart on`, which you already have):
 
-```powershell
-glasses improve schedule on
-```
+- **New versions:** every five minutes it checks GitHub, and as soon as there is a new version it gets it, tests it,
+  and restarts once no call is going on. On your next call it says "I updated myself to the newest version: ...".
+  No more `git pull`. (`glasses settings GLASSES_AUTO_UPDATE 0` turns this off.)
+- **Learning from each call:** a few minutes after a call ends, it goes over that call in the background: what it
+  misheard, where you corrected it, where you waited, the errors. It learns the names and how you like answers, and
+  tunes its settings within safe ranges. On your next call it says what it learned. If something keeps going wrong in
+  its code, it prepares a fix and asks you ("Say *apply the fix* if you want it"). A fix to its code is never applied
+  without your yes. Each review uses a few minutes of Opus on your Claude subscription, at most one every 15 minutes.
+  (`glasses settings GLASSES_REVIEW_AFTER_CALLS 0` turns this off.)
 
-At 03:20 it gets the newest version, then reads the day's calls: what it misheard, where you corrected it, where you
-waited, the errors. It learns the names and how you like answers, and tunes its settings within safe ranges. On your
-next call it says what it learned. If something keeps going wrong in its code, it prepares a fix and asks you
-("Say *apply the fix* if you want it"). A fix to its code is never applied overnight without your yes. It only runs
-on nights after calls, and uses a few minutes of Opus on your Claude subscription.
+Neither ever runs during a call. `glasses improve schedule on` adds one more run at 03:20 every night, as a backup
+for anything missed. What happened is in `glasses improve history` and in `%USERPROFILE%\.claude-glasses-bridge\self\auto.log`.
 
 **How it stays safe:**
 
@@ -275,10 +278,10 @@ on nights after calls, and uses a few minutes of Opus on your Claude subscriptio
 | | |
 | - | - |
 | `glasses improve history` | everything it changed in itself, and when |
-| `glasses improve report` | the last nightly review: what it saw and did |
+| `glasses improve report` | the last review of its calls: what it saw and did |
 | `glasses improve apply` / `drop` | the prepared fix: apply it, or throw it away |
 | `glasses improve undo` | back to before its last change to the code |
-| `glasses improve` | go over the calls now, instead of waiting for the night |
+| `glasses improve` | go over the calls now, instead of waiting |
 | `glasses update` | get the newest version now (tested first, kept only if nothing breaks) |
 | `glasses settings` | its settings (keys hidden); `glasses settings NAME VALUE` changes one |
 | `glasses restart` | restart the voice program now |
@@ -301,6 +304,7 @@ reach the PC, and runs a short live test. Anything wrong gets a ✗ and the fix.
 | `glasses status` | what's running |
 | `glasses logs` | the end of the voice log (`glasses logs gateway` for the login service) |
 | `glasses pick-voice` | hear the ElevenLabs voices and pick one |
+| `glasses pick-voice free` | hear Deepgram's voices (paid from Deepgram's free credit, the same key as the hearing) and pick one, for example Draco, a calm British man. It then always speaks instead of ElevenLabs, which helps when ElevenLabs is out of credits |
 | `glasses livekit` | enter your LiveKit address, key and secret again (see below) |
 | `glasses doctor` | check everything |
 | `glasses update` | get the newest version (instead of `git pull`) |

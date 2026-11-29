@@ -224,7 +224,16 @@ class BackupVoiceTest(unittest.IsolatedAsyncioTestCase):
             stt = worker.make_stt(["Harbor"])
             self.assertEqual(type(stt).__module__, "livekit.plugins.deepgram.stt")
             self.assertEqual(type(worker.make_tts()).__module__, "livekit.plugins.deepgram.tts")
+            # ElevenLabs out of credits: `glasses pick-voice free` turns it off, and Deepgram's voice speaks every time
+            os.environ.update({"ELEVEN_API_KEY": "sk_test", "GLASSES_ELEVENLABS": "0", "GLASSES_DEEPGRAM_VOICE": "aura-2-draco-en"})
+            tts = worker.make_tts()
+            self.assertEqual(type(tts).__module__, "livekit.plugins.deepgram.tts")
+            self.assertEqual(tts._opts.model, "aura-2-draco-en")
+            os.environ.pop("GLASSES_ELEVENLABS")
+            self.assertEqual(type(worker.make_tts()).__name__, "FallbackAdapter")
         finally:
+            os.environ.pop("GLASSES_ELEVENLABS", None)
+            os.environ.pop("GLASSES_DEEPGRAM_VOICE", None)
             for k, v in saved.items():
                 if v is None:
                     os.environ.pop(k, None)

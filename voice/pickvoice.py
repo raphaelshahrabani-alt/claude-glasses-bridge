@@ -1,7 +1,10 @@
-"""Pick the glasses' ElevenLabs voice by listening to it.
+"""Pick the glasses' voice by listening to it.
 
-    pickvoice.py              a list of voices; type a number to hear it, then y to keep it
-    pickvoice.py VOICE_ID     hear one voice by its id (for a voice you added from elevenlabs.io/voice-library)
+    pickvoice.py              ElevenLabs voices; type a number to hear it, then y to keep it
+    pickvoice.py VOICE_ID     hear one ElevenLabs voice by its id (for one added from elevenlabs.io/voice-library)
+    pickvoice.py free         Deepgram's voices instead, paid from Deepgram's free credit (the same key as the
+                              hearing). Keeping one turns ElevenLabs off, so that voice always speaks.
+    pickvoice.py free MODEL   hear one Deepgram voice by its model name (aura-2-...-en)
 
 Samples are made with your own ElevenLabs key, in the same model the glasses use, and
 played with the Mac's afplay, or Windows' own media player. Keeping one writes GLASSES_ELEVENLABS_VOICE into
@@ -16,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable
@@ -38,6 +42,19 @@ CURATED = [
     ("IKne3meq5aSn9XLyUdCD", "Charlie", "confident, energetic young Australian man"),
     ("cgSgspJ2msm6clMCkdW9", "Jessica", "playful, bright, warm young woman"),
     ("SAz9YHcvj6GT2YYXdXww", "River", "relaxed, neutral, calm"),
+]
+
+DEEPGRAM_API = "https://api.deepgram.com/v1/speak"
+DEEPGRAM_SAMPLE = ("Good evening. I've gone through your inbox, and two messages need your attention. "
+                   "Shall I read them to you?")
+# Deepgram's voices that suit a calm, polished assistant: the British men first.
+FREE_VOICES = [
+    ("aura-2-draco-en", "Draco", "British man, warm and calm: the closest to a polished butler"),
+    ("aura-helios-en", "Helios", "British man, from Deepgram's older, less natural model"),
+    ("aura-2-orion-en", "Orion", "American man, calm"),
+    ("aura-2-zeus-en", "Zeus", "American man, deep"),
+    ("aura-2-arcas-en", "Arcas", "American man, smooth"),
+    ("aura-2-thalia-en", "Thalia", "American woman: the backup voice until now"),
 ]
 
 Opener = Callable[..., Any]
@@ -107,22 +124,110 @@ def afplay(path: Path) -> bool:
 
 
 def save_voice(voice: str, directory: Path | None = None) -> Path:
-    """Sets GLASSES_ELEVENLABS_VOICE in voice.env, keeping every other line."""
-    directory = directory or DATA_DIR
-    directory.mkdir(parents=True, exist_ok=True)
-    file = directory / "voice.env"
-    try:
-        lines = file.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        lines = []
-    lines = [l for l in lines if not l.strip().removeprefix("export ").lstrip().startswith("GLASSES_ELEVENLABS_VOICE=")]
-    lines.append(f"GLASSES_ELEVENLABS_VOICE={voice}")
-    tmp = file.with_suffix(".env.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
-    os.replace(tmp, file)
+    """Sets GLASSES_ELEVENLABS_VOICE in voice.env (keeping every other line), and turns ElevenLabs back on."""
+    import envfile
+
+    file = (directory or DATA_DIR) / "voice.env"
+    envfile.set_value(file, "GLASSES_ELEVENLABS_VOICE", voice)
+    envfile.unset(file, "GLASSES_ELEVENLABS")
     return file
+
+
+def save_free_voice(model: str, directory: Path | None = None) -> Path:
+    """Deepgram's voice speaks from now on: GLASSES_DEEPGRAM_VOICE, and ElevenLabs off (GLASSES_ELEVENLABS=0)."""
+    import envfile
+
+    file = (directory or DATA_DIR) / "voice.env"
+    envfile.set_value(file, "GLASSES_DEEPGRAM_VOICE", model)
+    envfile.set_value(file, "GLASSES_ELEVENLABS", "0")
+    return file
+
+
+def deepgram_key() -> str | None:
+    return os.environ.get("DEEPGRAM_API_KEY") or key_from_env_file(("DEEPGRAM_API_KEY",), directory=DATA_DIR)
+
+
+def deepgram_sample(key: str, model: str, opener: Opener = urllib.request.urlopen) -> bytes:
+    request = urllib.request.Request(
+        f"{DEEPGRAM_API}?model={urllib.parse.quote(model)}",
+        data=json.dumps({"text": DEEPGRAM_SAMPLE}).encode(),
+        headers={"Authorization": f"Token {key}", "Content-Type": "application/json", "Accept": "audio/mpeg"},
+        method="POST",
+    )
+    with opener(request, timeout=30) as response:
+        return response.read()
+
+
+def hear_free(key: str, model: str, name: str, opener: Opener, play: Player) -> bool:
+    """Plays a Deepgram sample. False when it couldn't be made or played, after saying why."""
+    try:
+        audio = deepgram_sample(key, model, opener)
+    except urllib.error.HTTPError as e:
+        try:
+            body = json.loads(e.read() or b"{}")
+            detail = body.get("err_msg") or body.get("message") or body.get("reason") or ""
+        except (ValueError, AttributeError):
+            detail = ""
+        if e.code in (401, 403):
+            why = "Deepgram refused the key (run: glasses key DEEPGRAM_API_KEY)"
+        elif e.code == 402:
+            why = "the Deepgram account is out of credit"
+        else:
+            why = detail or f"error {e.code}"
+        print(f"  Couldn't make a sample of {name}: {why}.")
+        return False
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        print(f"  Couldn't reach Deepgram: {e}")
+        return False
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "sample.mp3"
+        path.write_bytes(audio)
+        if not play(path):
+            print("  Couldn't play it on this computer.")
+            return False
+    return True
+
+
+def free_main(argv: list[str], ask: Callable[[str], str], opener: Opener, play: Player) -> int:
+    key = deepgram_key()
+    if not key:
+        print("No Deepgram key is saved yet. Make a free account at deepgram.com, then run: glasses key DEEPGRAM_API_KEY")
+        return 1
+    voices = list(FREE_VOICES)
+    if argv:
+        voices = [(argv[0].strip(), argv[0].strip(), "")]
+    current = os.environ.get("GLASSES_DEEPGRAM_VOICE") or _current("GLASSES_DEEPGRAM_VOICE") or "aura-2-thalia-en"
+    print("\nDeepgram's voices are paid from the free credit Deepgram gives every new account, the same key the")
+    print("glasses use to hear you. Keeping one turns ElevenLabs off, so this voice always speaks.")
+    while True:
+        print()
+        for i, (model, name, text) in enumerate(voices, 1):
+            print(f"  {i:>2}. {name}{'  (current)' if model == current else ''}" + (f": {text}" if text else ""))
+        answer = "1" if len(voices) == 1 else ask("\nType a number to hear it, or q to quit: ").strip().lower()
+        if answer in ("q", "quit", ""):
+            print("Nothing changed.")
+            return 0
+        if not answer.isdigit() or not 1 <= int(answer) <= len(voices):
+            print(f"Type a number from 1 to {len(voices)}.")
+            continue
+        model, name, _ = voices[int(answer) - 1]
+        print(f"\nPlaying {name}...")
+        if not hear_free(key, model, name, opener, play):
+            if len(voices) == 1:
+                return 1
+            continue
+        reply = ask(f"Use {name}? y = use it, r = hear it again, n = keep looking: ").strip().lower()
+        while reply.startswith("r"):
+            hear_free(key, model, name, opener, play)
+            reply = ask(f"Use {name}? y = use it, r = hear it again, n = keep looking: ").strip().lower()
+        if reply.startswith("y"):
+            save_free_voice(model)
+            print(f"Saved {name}. Restart to use it: glasses restart")
+            print("To go back to ElevenLabs when it has credits again: glasses pick-voice")
+            return 0
+        if len(voices) == 1:
+            print("Nothing changed.")
+            return 0
 
 
 def hear(key: str, voice: str, name: str, model: str, opener: Opener, play: Player) -> bool:
@@ -153,9 +258,13 @@ def hear(key: str, voice: str, name: str, model: str, opener: Opener, play: Play
 
 def main(argv: list[str], ask: Callable[[str], str] = input, opener: Opener = urllib.request.urlopen,
          play: Player = afplay) -> int:
+    if argv[:1] == ["free"]:
+        return free_main(argv[1:], ask, opener, play)
     key = api_key()
     if not key:
-        print("No ElevenLabs key is saved yet. Run: ~/claude-glasses-bridge/bin/glasses-key ELEVEN_API_KEY")
+        print("No ElevenLabs key is saved yet. Run: glasses key ELEVEN_API_KEY "
+              "(on a Mac: ~/claude-glasses-bridge/bin/glasses-key ELEVEN_API_KEY)")
+        print("Or pick one of Deepgram's voices, paid from its free credit: glasses pick-voice free")
         return 1
     model = os.environ.get("GLASSES_ELEVENLABS_MODEL") or DEFAULT_MODEL
 
@@ -191,6 +300,7 @@ def main(argv: list[str], ask: Callable[[str], str] = input, opener: Opener = ur
         vid, name, _ = voices[int(answer) - 1]
         print(f"\nPlaying {name}...")
         if not hear(key, vid, name, model, opener, play):
+            print("  (Out of ElevenLabs credits? Deepgram's voices are paid from its free credit: glasses pick-voice free)")
             continue
         reply = ask(f"Use {name}? y = use it, r = hear it again, n = keep looking: ").strip().lower()
         while reply.startswith("r"):
@@ -201,11 +311,11 @@ def main(argv: list[str], ask: Callable[[str], str] = input, opener: Opener = ur
             return 0
 
 
-def _current() -> str | None:
+def _current(name: str = "GLASSES_ELEVENLABS_VOICE") -> str | None:
     try:
         for line in (DATA_DIR / "voice.env").read_text(encoding="utf-8").splitlines():
             line = line.strip().removeprefix("export ").lstrip()
-            if line.startswith("GLASSES_ELEVENLABS_VOICE="):
+            if line.startswith(name + "="):
                 return line.split("=", 1)[1].strip().strip("'\"") or None
     except OSError:
         pass

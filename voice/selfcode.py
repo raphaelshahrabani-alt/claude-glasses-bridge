@@ -39,6 +39,10 @@ TESTS_TIMEOUT_S = 900
 MARK = "@@TESTS@@"
 
 
+# On Windows, a program started from a background job with no window would open one (git, the tests).
+HIDDEN: dict[str, Any] = {"creationflags": 0x08000000} if os.name == "nt" else {}  # CREATE_NO_WINDOW
+
+
 def stamp(now: float | None = None) -> str:
     return time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
 
@@ -74,7 +78,8 @@ class Git:
     def __call__(self, *args: str, timeout: float = 120) -> subprocess.CompletedProcess:
         command = ["git", "-C", str(self.root), *WHO, *args]
         try:
-            return self.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+            return self.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                            **HIDDEN)
         except (OSError, subprocess.TimeoutExpired) as err:
             return subprocess.CompletedProcess(command, 1, "", str(err))
 
@@ -151,7 +156,8 @@ def run_tests(python: str, tests: Path, data_dir: Path | None = None, run: Calla
     env["PYTHONUTF8"] = "1"
     try:
         done = run([python, str(Path(__file__).resolve().parent / "testids.py"), str(tests)], capture_output=True,
-                   text=True, encoding="utf-8", errors="replace", timeout=timeout, env=env, cwd=str(tests.parent))
+                   text=True, encoding="utf-8", errors="replace", timeout=timeout, env=env, cwd=str(tests.parent),
+                   **HIDDEN)
     except (OSError, subprocess.TimeoutExpired):
         return None
     finally:
@@ -544,6 +550,18 @@ def undo_last(git: Git, data_dir: Path, say: Callable[[str], None] = print) -> i
 # ---- updating from GitHub ------------------------------------------------------------
 
 
+def update_waiting(git: Git, data_dir: Path) -> bool:
+    """Is there a newer version on GitHub than this copy has (one that didn't already fail its tests here)? A quick
+    look that downloads nothing."""
+    listed = git("ls-remote", "origin", f"refs/heads/{BRANCH}", timeout=30)
+    newest = listed.stdout.split()[0] if listed.returncode == 0 and listed.stdout.strip() else ""
+    if not newest:
+        return False  # offline, or GitHub didn't answer: next time
+    if newest == _read_json(self_dir(data_dir) / "update.json", {}).get("failed"):
+        return False
+    return not git.is_ancestor(newest, "HEAD")
+
+
 def update(git: Git, python: str, data_dir: Path, say: Callable[[str], None] = print,
            run: Callable[..., Any] = subprocess.run, pause_voice: Callable[[], bool] | None = None) -> int:
     """`glasses update`: get the newest version from GitHub, keep this PC's own fixes on top of it, check it with the
@@ -580,11 +598,13 @@ def update(git: Git, python: str, data_dir: Path, say: Callable[[str], None] = p
     elif not own:
         git.reset_hard(UPSTREAM)
     news = git.subjects(before, "HEAD")
+    target = git.out("rev-parse", UPSTREAM)
     say(f"Got {len(news)} change(s). Running the program's tests (a minute or two)...")
     check = check_change(git, python, before, data_dir, run=run)
     if not check.ok:
         git.branch(f"self-update-failed-{stamp()}", "HEAD")
         git.reset_hard(before)
+        _write_json(self_dir(data_dir) / "update.json", {"failed": target, "at": time.time(), "why": check.problem})
         say(f"✗ Not updated: {check.problem} on this PC, so I kept the version you had.")
         for line in describe_failures(check.new_failures):
             say(line)
@@ -598,9 +618,11 @@ def update(git: Git, python: str, data_dir: Path, say: Callable[[str], None] = p
             return 1
         say("Installing the parts the new version needs...")
         got = run([python, "-m", "pip", "install", "--quiet", "-r", str(git.root / "voice" / "requirements.txt")],
-                  capture_output=True, text=True, encoding="utf-8", errors="replace")
+                  capture_output=True, text=True, encoding="utf-8", errors="replace", **HIDDEN)
         if got.returncode != 0:
             git.reset_hard(before)
+            _write_json(self_dir(data_dir) / "update.json", {"failed": target, "at": time.time(),
+                                                             "why": "the new parts wouldn't install"})
             say("✗ Not updated: the new parts wouldn't install, so I kept the version you had.")
             return 1
     summary = "; ".join(s for s in news if not s.startswith("self")) or "the newest version"

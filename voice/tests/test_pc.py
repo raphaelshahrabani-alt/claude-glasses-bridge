@@ -460,7 +460,8 @@ class DoctorTest(unittest.TestCase):
         out = self.run_check(
             elevenlabs=lambda k: {"ok": False, "problem": "ElevenLabs blocked its free plan", "fix": "a paid plan lifts it"},
             deepgram=lambda k: {"ok": True}, run_selftest=lambda: [])
-        self.assertIn("✗ the ElevenLabs voice can't speak: ElevenLabs blocked its free plan; the backup voice speaks instead", out)
+        self.assertIn("✗ the ElevenLabs voice can't speak: ElevenLabs blocked its free plan; Deepgram's Thalia speaks instead", out)
+        self.assertIn("glasses pick-voice free", out)
         self.assertIn("→ a paid plan lifts it", out)
         self.assertIn("✓ speech-to-text is Deepgram, and its key (ending alue) works", out)
         self.assertNotIn("secret_value", out)

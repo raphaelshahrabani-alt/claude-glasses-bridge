@@ -256,7 +256,7 @@ def check_self(report: Report, launcher: Launcher, now: float | None = None, git
     now = time.time() if now is None else now
     last = improve.last_review(data)
     if not last:
-        report.info("(it hasn't gone over its calls yet: run glasses improve schedule on, and it learns every night)")
+        report.info("(it hasn't gone over a call yet: it does, a few minutes after each call, with glasses autostart on)")
     elif last.get("problem"):
         report.bad(f"the last nightly review didn't finish: {last['problem']}", "see: glasses improve report")
     else:
@@ -333,7 +333,11 @@ def check(launcher: Launcher, quick: bool = False, report: Report | None = None,
     has = lambda key: bool(voice_env.get(key) or os.environ.get(key))  # noqa: E731
     python = venv_python(data)
     eleven = voice_env.get("ELEVEN_API_KEY") or voice_env.get("ELEVENLABS_API_KEY")
-    if eleven:
+    free_voice = (voice_env.get("GLASSES_DEEPGRAM_VOICE") or "aura-2-thalia-en").removeprefix("aura-2-").removeprefix(
+        "aura-").removesuffix("-en").capitalize()
+    if eleven and voice_env.get("GLASSES_ELEVENLABS") == "0" and has("DEEPGRAM_API_KEY"):
+        report.ok(f"the voice is Deepgram's {free_voice} (ElevenLabs is turned off; glasses pick-voice turns it back on)")
+    elif eleven:
         if quick:
             report.ok("the voice is ElevenLabs (run glasses doctor without --quick to test the key)")
         else:
@@ -345,10 +349,13 @@ def check(launcher: Launcher, quick: bool = False, report: Report | None = None,
             elif result.get("status") in ("unchecked", "network"):
                 report.info(f"(couldn't test the ElevenLabs key: {result.get('problem')})")
             else:
-                report.bad(f"the ElevenLabs voice can't speak: {result.get('problem')}; the backup voice speaks instead",
-                           result.get("fix"))
+                fix = result.get("fix")
+                if has("DEEPGRAM_API_KEY"):
+                    fix = (fix + ", or " if fix else "") + "use a Deepgram voice instead: glasses pick-voice free"
+                report.bad(f"the ElevenLabs voice can't speak: {result.get('problem')}; Deepgram's {free_voice} speaks "
+                           "instead", fix)
     elif has("DEEPGRAM_API_KEY"):
-        report.ok("the voice is Deepgram (for ElevenLabs run: glasses key ELEVEN_API_KEY)")
+        report.ok(f"the voice is Deepgram's {free_voice} (glasses pick-voice free changes it)")
     else:
         report.info("(the voice is LiveKit Inference; for ElevenLabs run: glasses key ELEVEN_API_KEY)")
     deepgram_key = voice_env.get("DEEPGRAM_API_KEY")

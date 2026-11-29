@@ -263,7 +263,9 @@ def backup_tts():
 
 def make_tts():
     key = os.environ.get("ELEVEN_API_KEY") or os.environ.get("ELEVENLABS_API_KEY")
-    if not key:
+    if not key or os.environ.get("GLASSES_ELEVENLABS") == "0":
+        # No ElevenLabs, or turned off (glasses pick-voice free): Deepgram's voice speaks every time, with no wasted
+        # try at ElevenLabs first.
         return backup_tts()
     from livekit.agents import tts
     from livekit.plugins import elevenlabs

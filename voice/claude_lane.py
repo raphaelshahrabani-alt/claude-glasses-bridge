@@ -301,6 +301,8 @@ class Lane:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             limit=16 * 1024 * 1024,
+            # Started by a background job with no window of its own, Windows would open one for Claude Code.
+            **({"creationflags": 0x08000000} if os.name == "nt" else {}),  # CREATE_NO_WINDOW
         )
         log.info("%s: started claude (pid %s) in %s", self.name, self._proc.pid, self.config.cwd)
         self._reader = asyncio.create_task(self._read())

@@ -22,7 +22,7 @@ USAGE = """glasses: your Meta glasses assistant, on this PC
   glasses livekit             enter your LiveKit address, key and secret again
   glasses key NAME            save a key: ELEVEN_API_KEY (voice) or DEEPGRAM_API_KEY (hearing)
   glasses email add you@example.com | list | remove you@example.com
-  glasses pick-voice          hear the voices and pick one
+  glasses pick-voice [free]   hear the voices and pick one (free: Deepgram's, paid from its free credit)
   glasses profile             tell it who you are and about your businesses (it asks questions)
   glasses logs [voice|console|gateway] [lines]  the end of a log (console shows start-up errors)
   glasses logs problems [lines]  only the warnings and errors, one short line each
@@ -219,6 +219,88 @@ def _log_to(path: Path, also=None):
     return say
 
 
+SELF_LOCK = "busy"  # one update or review at a time: both change the program
+REVIEW_GAP_S = 15 * 60  # at most one review this often: each uses a few minutes of Opus
+QUIET_AFTER_CALL_S = 3 * 60  # a call counts as over once it has been quiet this long (you may call straight back)
+
+
+def _busy(launcher: Launcher) -> bool:
+    """An update or review is running in another process."""
+    import json
+    import time
+
+    from launcher import pid_alive
+
+    try:
+        held = json.loads((launcher.data_dir / "self" / f"{SELF_LOCK}.lock").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (int(held.get("pid", 0)) != os.getpid() and pid_alive(int(held.get("pid", 0)))
+            and time.time() - float(held.get("at", 0)) < 3 * 3600)
+
+
+def run_in_background(args: list[str], spawn=subprocess.Popen) -> None:
+    """Runs `glasses <args>` on its own, hidden, after this command has ended."""
+    python = Path(sys.executable)
+    if python.name.lower() == "pythonw.exe" and python.with_name("python.exe").exists():
+        python = python.with_name("python.exe")  # a hidden console its own programs share, so none opens a window
+    options: dict = ({"creationflags": 0x08000000 | 0x00000200} if os.name == "nt"  # no window, its own group
+                     else {"start_new_session": True})
+    spawn([str(python), str(ROOT / "glasses.py"), *args], cwd=str(ROOT), stdin=subprocess.DEVNULL,
+          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, **options)
+
+
+def review_due(launcher: Launcher, settings: dict, now: float) -> bool:
+    """A call ended a few minutes ago and hasn't been gone over yet."""
+    import improve
+    import selfcode
+
+    if settings.get("GLASSES_REVIEW_AFTER_CALLS") == "0" or selfcode.call_active(launcher.data_dir):
+        return False
+    try:
+        newest = max((p.stat().st_mtime for p in (launcher.data_dir / "calls").glob("*.md")), default=0.0)
+    except OSError:
+        return False
+    if not newest or now - newest < QUIET_AFTER_CALL_S:
+        return False
+    return newest > improve.since_last(launcher.data_dir, now)
+
+
+def automatic(launcher: Launcher, now: float | None = None, git=None, spawn=None) -> str | None:
+    """After every five-minute check: get a new version as soon as there is one, and go over a call soon after it
+    ends, each in the background and never during a call. Returns what was started."""
+    import json
+    import time
+
+    import envfile
+    import improve
+    import selfcode
+
+    now = time.time() if now is None else now
+    if launcher.stopped_on_purpose() or _busy(launcher) or selfcode.call_active(launcher.data_dir):
+        return None
+    settings = envfile.read(launcher.data_dir / "voice.env")
+    state_file = launcher.data_dir / "self" / "auto.json"
+    try:
+        state = json.loads(state_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        state = {}
+    started = None
+    git = git or selfcode.Git(launcher.root)
+    gap = 2 * 3600 if improve.last_review(launcher.data_dir).get("problem") else REVIEW_GAP_S  # broken: try less often
+    if settings.get("GLASSES_AUTO_UPDATE") != "0" and git.available() and selfcode.update_waiting(git, launcher.data_dir):
+        started = "update"
+        (spawn or run_in_background)(["update", "--quiet", "--background"])
+    elif now - float(state.get("review", 0)) >= gap and review_due(launcher, settings, now):
+        started = "review"
+        (spawn or run_in_background)(["improve", "--quiet"])
+    if started:
+        state[started] = now
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        state_file.write_text(json.dumps(state), encoding="utf-8")
+    return started
+
+
 def improve_command(args: list[str], launcher: Launcher, run=subprocess.run, say=print, reviewer=None,
                     windows: bool | None = None, git=None) -> int:
     """`glasses improve`: the assistant looks after itself. See improve.py and self.md."""
@@ -243,12 +325,15 @@ def improve_command(args: list[str], launcher: Launcher, run=subprocess.run, say
         if made.returncode != 0:
             say("Windows wouldn't set that up: " + ((made.stderr or made.stdout or "").strip() or "no reason given"))
             return 1
-        say(f"Done. Every night at {IMPROVE_TIME} the glasses get the newest version, go over the day's calls, learn the")
-        say("names they misheard and how you like answers, and prepare a fix if something keeps going wrong. On your")
-        say("next call they tell you what changed; a fix to their code is only applied if you say \"apply the fix\".")
-        say("It uses your Claude subscription: a few minutes of Opus on nights after calls. Turn it off with:")
+        say(f"Done. Besides going over each call a few minutes after it ends, at {IMPROVE_TIME} every night the glasses")
+        say("get the newest version and go over anything that was missed. On your next call they tell you what changed;")
+        say("a fix to their code is only applied if you say \"apply the fix\". Turn the night run off with:")
         say("glasses improve schedule off")
         return 0
+    if sub in ("save", "discard", "undo", "apply") and _busy(launcher) and os.environ.get("GLASSES_SELF_NIGHTLY") != "1":
+        say("I'm in the middle of updating or going over my calls, which changes the same files. Try again in a few "
+            "minutes.")
+        return 1
     if sub == "save":
         held = os.environ.get("GLASSES_SELF_NIGHTLY") == "1"
         return selfcode.save_change(git, python, launcher.data_dir, " ".join(args[1:]), say=say, held=held)
@@ -293,10 +378,10 @@ def improve_command(args: list[str], launcher: Launcher, run=subprocess.run, say
 
     nightly = "--nightly" in args
     quiet = "--quiet" in args
-    talk = _log_to(launcher.data_dir / "self" / "nightly.log", None if quiet else say)
-    lock = _lock(launcher, "improve")
+    talk = _log_to(launcher.data_dir / "self" / "auto.log", None if quiet else say)
+    lock = _lock(launcher, SELF_LOCK)
     if lock is None:
-        talk("A review is already running.")
+        talk("An update or review is already running.")
         return 1
     try:
         if nightly:
@@ -341,10 +426,13 @@ def improve_command(args: list[str], launcher: Launcher, run=subprocess.run, say
 
 
 def update_command(args: list[str], launcher: Launcher, say=print, git=None, run=subprocess.run) -> int:
-    """`glasses update`: the newest version from GitHub, tested first, restarting between calls."""
+    """`glasses update`: the newest version from GitHub, tested first, restarting between calls.
+    --quiet: into self/auto.log. --background: started by itself, so it tells you on the next call."""
     import selfcode
 
     git = git or selfcode.Git(launcher.root)
+    if "--quiet" in args:
+        say = _log_to(launcher.data_dir / "self" / "auto.log")
 
     def pause_voice() -> bool:
         if selfcode.call_active(launcher.data_dir):
@@ -356,6 +444,11 @@ def update_command(args: list[str], launcher: Launcher, say=print, git=None, run
         return True
 
     code = selfcode.update(git, _self_python(launcher), launcher.data_dir, say=say, run=run, pause_voice=pause_voice)
+    if code == 0 and "--background" in args:
+        last = (selfcode.read_history(launcher.data_dir, 1) or [{}])[-1]
+        if last.get("kind") == "update":
+            what = str(last.get("summary", "")).split("; ")[0][:160].rstrip(".")
+            selfcode.add_news(launcher.data_dir, "I updated myself to the newest version" + (f": {what}." if what else "."))
     if code == 0 and "--no-restart" not in args and selfcode.restart_pending(launcher.data_dir) \
             and not selfcode.call_active(launcher.data_dir):
         launcher.start(watch=True)
@@ -642,6 +735,7 @@ def main(argv: list[str]) -> int:
                               watch=watch)
         if watch:
             maybe_sync_sessions(launcher)  # sessions from the Mac and this PC, every half hour
+            automatic(launcher)  # a new version as soon as there is one; a review soon after each call
         return code
     if command == "stop":
         return launcher.stop()
@@ -739,7 +833,14 @@ def main(argv: list[str]) -> int:
     if command == "improve":
         return improve_command(rest, launcher)
     if command == "update":
-        return update_command(rest, launcher)
+        lock = _lock(launcher, SELF_LOCK)
+        if lock is None:
+            print("An update or review is already running; try again in a few minutes.")
+            return 1
+        try:
+            return update_command(rest, launcher)
+        finally:
+            lock.unlink(missing_ok=True)
     if command == "restart":
         return launcher.restart(when_free="--when-free" in rest, quiet="--quiet" in rest)
     if command == "settings":
