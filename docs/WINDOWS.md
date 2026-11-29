@@ -3,9 +3,8 @@
 This moves the glasses assistant from your MacBook to a PC that stays on, so it works whenever you
 call, and (with Tailscale) from anywhere, not just on your home Wi-Fi.
 
-> **Honest note:** this was written and tested on Linux and macOS, not on a real Windows PC. The
-> Windows-specific parts are small and covered by tests with stand-ins, but the first run on your PC
-> is the real test. If a step fails, send a screenshot of the PowerShell window and it'll be fixed.
+> **Setting it up for the first time, without a Mac setup to move?** [START-HERE.md](START-HERE.md) is the short
+> version. This guide has every detail, and the "If something goes wrong" section at the end.
 
 ## What moves, and what stays on the Mac
 

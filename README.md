@@ -1,5 +1,7 @@
 # vision-claw
 
+> **Setting this up for yourself, on a Windows PC?** Start with [docs/START-HERE.md](docs/START-HERE.md).
+
 Talk to Claude Code through Meta smart glasses. Ask a question out loud, show it what you're looking at, and hear the answer from Claude Code running on your own computer, with your projects, email and calendar.
 
 There are two ways to wire it, both through [VisionClaw](https://github.com/Intent-Lab/VisionClaw)'s phone app:
