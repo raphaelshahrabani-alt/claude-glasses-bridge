@@ -229,11 +229,15 @@ class BackupVoiceTest(unittest.IsolatedAsyncioTestCase):
             tts = worker.make_tts()
             self.assertEqual(type(tts).__module__, "livekit.plugins.deepgram.tts")
             self.assertEqual(tts._opts.model, "aura-2-draco-en")
-            # a newer, livelier Flux voice, a little faster
+            # a newer, livelier Flux voice, a little faster, with the long-standing service's voice behind it, so a
+            # sentence the newer service fails on is still said (and a few failures don't end the call)
             os.environ.update({"GLASSES_DEEPGRAM_VOICE": "flux-jack-en", "GLASSES_VOICE_SPEED": "1.12"})
-            tts = worker.make_tts()
-            self.assertEqual(type(tts).__name__, "TTSv2")
-            self.assertEqual((tts._opts.model, tts._opts.speed), ("flux-jack-en", 1.1))
+            chain = worker.make_tts()
+            self.assertEqual(type(chain).__name__, "FallbackAdapter")
+            first, steady = chain._tts_instances
+            self.assertEqual((type(first).__name__, first._opts.model, first._opts.speed), ("TTSv2", "flux-jack-en", 1.1))
+            self.assertEqual((type(steady).__name__, steady._opts.model, steady._opts.speed),
+                             ("TTS", worker.STEADY_VOICE, 1.1))
             self.assertEqual([worker.voice_speed(v) for v in ("", "1", "9", "0.2", "1.33", "x")],
                              [None, None, 1.5, 0.7, 1.35, None])
             os.environ.pop("GLASSES_VOICE_SPEED")
@@ -260,6 +264,29 @@ class BackupVoiceTest(unittest.IsolatedAsyncioTestCase):
         # problems with speaking or with Claude are not "can't hear"
         self.assertIsNone(worker.hearing_notice(Event("tts_error", "429")))
         self.assertIsNone(worker.hearing_notice(Event("llm_error", "429")))
+
+    def test_the_free_voice_has_livekits_voice_behind_it(self):
+        keys = ["ELEVEN_API_KEY", "ELEVENLABS_API_KEY", "DEEPGRAM_API_KEY", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET",
+                "LIVEKIT_URL", "GLASSES_ELEVENLABS", "GLASSES_DEEPGRAM_VOICE"]
+        saved = {k: os.environ.get(k) for k in keys}
+        try:
+            for k in keys:
+                os.environ.pop(k, None)
+            os.environ.update({"LIVEKIT_API_KEY": "k", "LIVEKIT_API_SECRET": "s" * 40, "LIVEKIT_URL": "wss://x.livekit.cloud",
+                               "DEEPGRAM_API_KEY": "dg", "ELEVEN_API_KEY": "sk", "GLASSES_ELEVENLABS": "0",
+                               "GLASSES_DEEPGRAM_VOICE": "aura-2-draco-en"})
+            chain = worker.make_tts()
+            self.assertEqual([type(t).__module__.split(".")[-2] for t in chain._tts_instances], ["deepgram", "inference"])
+            os.environ.pop("GLASSES_ELEVENLABS")  # ElevenLabs back on: it speaks first, the others behind it
+            chain = worker.make_tts()
+            self.assertEqual([type(t).__module__.split(".")[-2] for t in chain._tts_instances],
+                             ["elevenlabs", "deepgram", "inference"])
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
     def test_make_tts_wires_a_backup_behind_elevenlabs(self):
         keys = ["ELEVEN_API_KEY", "ELEVENLABS_API_KEY", "DEEPGRAM_API_KEY", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "LIVEKIT_URL"]

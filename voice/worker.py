@@ -270,36 +270,55 @@ def deepgram_voice(model: str, speed: float | None):
     return deepgram.TTS(model=model, speed=speed)
 
 
-def backup_tts():
-    if os.environ.get("DEEPGRAM_API_KEY"):
-        return deepgram_voice(os.environ.get("GLASSES_DEEPGRAM_VOICE", "aura-2-thalia-en"),
-                              voice_speed(os.environ.get("GLASSES_VOICE_SPEED")))
-    from livekit.agents import inference
+STEADY_VOICE = "aura-2-draco-en"  # on Deepgram's long-standing voice service: the backup for one of its newer voices
 
-    return inference.TTS.from_model_string(os.environ.get("GLASSES_TTS", DEFAULT_TTS))
+
+def voice_makers() -> list:
+    """How to make every voice that can speak, best first: the one you picked, then backups on other services. A voice
+    that fails on a sentence hands it to the next one instead of going silent; with no backup, a few failures in a row
+    made LiveKit end the call."""
+    makers = []
+    key = os.environ.get("ELEVEN_API_KEY") or os.environ.get("ELEVENLABS_API_KEY")
+    if key and os.environ.get("GLASSES_ELEVENLABS") != "0":  # =0: turned off, e.g. out of credits (pick-voice free)
+        def eleven():
+            from livekit.plugins import elevenlabs
+
+            options = {"voice_id": os.environ.get("GLASSES_ELEVENLABS_VOICE", ELEVENLABS_VOICE), "api_key": key}
+            if os.environ.get("GLASSES_ELEVENLABS_MODEL"):
+                options["model"] = os.environ["GLASSES_ELEVENLABS_MODEL"]
+            return elevenlabs.TTS(**options)
+
+        makers.append(("ElevenLabs", eleven))
+    if os.environ.get("DEEPGRAM_API_KEY"):
+        chosen = os.environ.get("GLASSES_DEEPGRAM_VOICE", "aura-2-thalia-en")
+        speed = voice_speed(os.environ.get("GLASSES_VOICE_SPEED"))
+        makers.append((f"Deepgram {chosen}", lambda: deepgram_voice(chosen, speed)))
+        if chosen.startswith("flux-"):
+            makers.append((f"Deepgram {STEADY_VOICE}", lambda: deepgram_voice(STEADY_VOICE, speed)))
+
+    def livekit_voice():
+        from livekit.agents import inference
+
+        return inference.TTS.from_model_string(os.environ.get("GLASSES_TTS", DEFAULT_TTS))
+
+    makers.append(("LiveKit", livekit_voice))  # LiveKit's own voice: the last resort
+    return makers
 
 
 def make_tts():
-    key = os.environ.get("ELEVEN_API_KEY") or os.environ.get("ELEVENLABS_API_KEY")
-    if not key or os.environ.get("GLASSES_ELEVENLABS") == "0":
-        # No ElevenLabs, or turned off (glasses pick-voice free): Deepgram's voice speaks every time, with no wasted
-        # try at ElevenLabs first.
-        return backup_tts()
+    voices = []
+    for name, make in voice_makers():
+        try:
+            voices.append(make())
+        except Exception:
+            log.exception("the %s voice can't be set up; the call goes on without it", name)
+    if len(voices) == 1:
+        return voices[0]
     from livekit.agents import tts
-    from livekit.plugins import elevenlabs
 
-    options = {"voice_id": os.environ.get("GLASSES_ELEVENLABS_VOICE", ELEVENLABS_VOICE), "api_key": key}
-    if os.environ.get("GLASSES_ELEVENLABS_MODEL"):
-        options["model"] = os.environ["GLASSES_ELEVENLABS_MODEL"]
-    primary = elevenlabs.TTS(**options)
-    try:
-        backup = backup_tts()
-    except Exception:
-        log.exception("no backup voice")
-        return primary
-    # When ElevenLabs refuses (a bad key, no credits left), the backup voice
-    # speaks instead of silence; glasses-doctor says why ElevenLabs refused.
-    return tts.FallbackAdapter([primary, backup], max_retry_per_tts=0)
+    # When a voice refuses (no credits, a bad key, its service is down), the next one says that sentence.
+    # glasses doctor says why a voice refused.
+    return tts.FallbackAdapter(voices, max_retry_per_tts=0)
 
 
 class Camera:
