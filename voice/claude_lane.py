@@ -53,6 +53,17 @@ ALWAYS_ASK = ["mcp__email__send_email"] + [
 ]
 
 
+def result_text(content: Any, cap: int = 600) -> str:
+    """A step's result as short text: its words (a picture or a file is left out)."""
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        text = " ".join(str(b.get("text", "")) for b in content if isinstance(b, dict) and b.get("type") == "text")
+    else:
+        text = ""
+    return " ".join(text.split())[:cap]
+
+
 def launch_command(cmd: list[str], windows: bool | None = None, which=shutil.which) -> list[str]:
     """The command as asyncio can start it. On Windows `claude` is normally claude.exe, but an npm
     install makes a .cmd shim, which only cmd.exe can run."""
@@ -174,6 +185,20 @@ class ToolStart:
 
 
 @dataclass
+class ToolUse:
+    """A step Claude Code took, with what it was given: the search, the file, the command (for the live page)."""
+    name: str
+    input: dict[str, Any]
+
+
+@dataclass
+class ToolResult:
+    """What a step found, in short (for the live page)."""
+    ok: bool
+    text: str
+
+
+@dataclass
 class Permission:
     request_id: str
     tool_name: str
@@ -215,7 +240,7 @@ class Done:
     error: str | None = None
 
 
-Event = Union[Text, BlockEnd, ToolStart, Permission, ApiError, Done]
+Event = Union[Text, BlockEnd, ToolStart, ToolUse, ToolResult, Permission, ApiError, Done]
 
 
 class Turn:
@@ -476,6 +501,11 @@ class Lane:
                 log.error("%s: Claude API error (%s): %s", self.name, message["error"], text[:300])
                 self._emit(ApiError(str(message["error"]), text))
                 return
+            if top_level:  # the whole message has what each step was given, which the stream doesn't
+                for block in content:
+                    if block.get("type") == "tool_use":
+                        given = block.get("input")
+                        self._emit(ToolUse(block.get("name", "tool"), given if isinstance(given, dict) else {}))
             # Older Claude Code without partial messages: whole blocks only.
             if not top_level or self._streaming_seen:
                 return
@@ -485,6 +515,14 @@ class Lane:
                     self._emit(BlockEnd())
                 elif block.get("type") == "tool_use":
                     self._emit(ToolStart(block.get("name", "tool")))
+            return
+
+        if kind == "user":  # what a step found, as Claude Code hands it back to Claude
+            content = (message.get("message") or {}).get("content")
+            if top_level and isinstance(content, list):
+                for block in content:
+                    if isinstance(block, dict) and block.get("type") == "tool_result":
+                        self._emit(ToolResult(not block.get("is_error"), result_text(block.get("content"))))
             return
 
         if kind == "control_request":

@@ -646,6 +646,18 @@ def keep_awake() -> None:
     threading.Thread(target=hold, daemon=True, name="keep-awake").start()
 
 
+def start_live_page() -> None:
+    """The live page (glasses live): what the glasses say and do, as it happens. It runs as long as this does."""
+    if os.environ.get("GLASSES_LIVE_PAGE", "1") == "0":
+        return
+    import livepage
+
+    visionclaw = Path(os.environ.get("GLASSES_VISIONCLAW_DIR") or Path.home() / "VisionClaw").expanduser()
+    livepage.serve_in_background(DATA_DIR, visionclaw)
+
+
 if __name__ == "__main__":
     keep_awake()
+    setup_logging()
+    start_live_page()
     cli.run_app(server)

@@ -53,10 +53,19 @@ def say(text, index=0):
     event({"type": "content_block_stop", "index": index})
 
 
-def tool(name, index):
+def tool(name, index, given=None, found=None):
+    """A step, as Claude Code reports it: streamed, then the whole message (with what the step was given), then
+    the step's result."""
     event({"type": "content_block_start", "index": index,
            "content_block": {"type": "tool_use", "id": "toolu_1", "name": name, "input": {}}})
     event({"type": "content_block_stop", "index": index})
+    out({"type": "assistant", "parent_tool_use_id": None, "session_id": session,
+         "message": {"role": "assistant", "content": [
+             {"type": "tool_use", "id": "toolu_1", "name": name, "input": given or {}}]}})
+    if found is not None:
+        out({"type": "user", "parent_tool_use_id": None, "session_id": session,
+             "message": {"role": "user", "content": [
+                 {"type": "tool_result", "tool_use_id": "toolu_1", "content": [{"type": "text", "text": found}]}]}})
 
 
 def wait(seconds):
@@ -135,7 +144,8 @@ def handle(content):
         result("Raise it to six dollars, your margins can take it.")
     elif "email" in words:
         say("Checking your inbox.")
-        tool("mcp__plugin_small-business_gmail__search_threads", 1)
+        tool("mcp__plugin_small-business_gmail__search_threads", 1, {"query": "is:unread"},
+             "2 threads: Invoice from Acme; Lunch on Friday")
         wait(0.3)
         say("Your inbox: two emails need you.", 2)
         result("Your inbox: two emails need you.")

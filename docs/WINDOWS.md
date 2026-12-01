@@ -306,6 +306,7 @@ reach the PC, and runs a short live test. Anything wrong gets a ✗ and the fix.
 | `glasses pick-voice free` | hear Deepgram's voices (paid from Deepgram's free credit, the same key as the hearing) and pick one, for example Jack, a lively British man, or Draco, a calm one. While one plays, `f` makes it faster and `s` slower. It then always speaks instead of ElevenLabs, which helps when ElevenLabs is out of credits. On a call, "talk faster" or "slow down" changes the speed too |
 | `glasses livekit` | enter your LiveKit address, key and secret again (see below) |
 | `glasses doctor` | check everything |
+| `glasses live` | a page with the conversation and every step of the work as it happens, on this PC and (with Tailscale) your phone |
 | `glasses update` | get the newest version (instead of `git pull`) |
 | `glasses restart` | restart the voice program (instead of stop, then start) |
 | `glasses improve history` | what it changed in itself |

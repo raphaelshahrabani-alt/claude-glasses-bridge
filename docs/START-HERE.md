@@ -180,6 +180,9 @@ while looking at something.
 - **It fixes itself.** Say "you keep mishearing that name", "talk faster", "remember that I like short answers",
   "fix yourself" or "undo that". A few minutes after each call it also goes over the call by itself and learns. A
   change to its own code is only applied when you say "apply the fix". Its changes stay on your PC.
+- **See what it's doing:** `glasses live` opens a page with the conversation and every step of the work (what it
+  searched, which file or website it opened, what it found) as it happens. It prints a link for your phone too; the
+  page asks for your access code once.
 - **It asks before acting for you.** It never sends, posts, buys or deletes anything without asking out loud and
   hearing a clear yes.
 - **If something's wrong:** run `glasses doctor`. For the details of every part, see [the full PC guide](WINDOWS.md),
@@ -188,6 +191,7 @@ while looking at something.
 | Everyday commands | |
 | - | - |
 | `glasses doctor` | check everything |
+| `glasses live` | watch the conversation and the work as it happens |
 | `glasses restart` | restart the voice program |
 | `glasses stop` / `glasses start` | stop it / start it again |
 | `glasses pick-voice free` | change the voice |

@@ -24,7 +24,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable
 
-from claude_lane import ApiError, BlockEnd, Done, Lane, LaneConfig, Permission, Text, ToolStart, Turn
+from claude_lane import ApiError, BlockEnd, Done, Lane, LaneConfig, Permission, Text, ToolResult, ToolStart, ToolUse, Turn
+from livelog import LiveLog
 
 log = logging.getLogger("glasses.voice")
 
@@ -156,9 +157,10 @@ class Said:
 class CallLog:
     """Readable record of every call: ~/.claude-glasses-bridge/calls/<date>.md"""
 
-    def __init__(self, directory: Path, now: Callable[[], datetime] = datetime.now) -> None:
+    def __init__(self, directory: Path, now: Callable[[], datetime] = datetime.now, live: LiveLog | None = None) -> None:
         self.directory = directory
         self.now = now
+        self.live = live  # the same, for the live page (glasses live)
 
     def path(self, day: datetime | None = None) -> Path:
         return self.directory / f"{(day or self.now()):%Y-%m-%d}.md"
@@ -173,13 +175,20 @@ class CallLog:
 
     def start(self, note: str = "") -> None:
         self._append(f"\n## Call at {self.now():%H:%M}{' (' + note + ')' if note else ''}\n\n")
+        if self.live:
+            self.live.write("call", note)
 
     def say(self, who: str, text: str) -> None:
         one_line = " ".join(text.split())
         self._append(f"{self.now():%H:%M:%S}  {who}: {one_line}\n")
+        if self.live:
+            kind = {"You": "you", "Claude": "claude"}.get(who, "said")
+            self.live.write(kind, one_line, **({} if kind != "said" else {"who": who}))
 
     def note(self, text: str) -> None:
         self._append(f"{self.now():%H:%M:%S}  ({text})\n")
+        if self.live:
+            self.live.write("note", text)
 
     def recent(self, max_chars: int) -> str:
         """The end of today's and yesterday's calls, oldest first."""
@@ -293,6 +302,10 @@ class Runner:
                         self.drop_until_tool = False
                         if narration and time.monotonic() - self.last_spoke > self.brain.config.progress_s:
                             await self._say(narration)
+                elif isinstance(event, ToolUse):
+                    self.brain.live.step(self.lane.name, event.name, event.input)
+                elif isinstance(event, ToolResult):
+                    self.brain.live.result(self.lane.name, event.ok, event.text)
                 elif isinstance(event, Permission):
                     if self.attached:
                         if not self.live_text and not self.acked:
@@ -326,6 +339,9 @@ class Runner:
             "%s: done after %.1fs, %d tool call(s)%s",
             self.lane.name, took, self.tools, "" if done.ok else f", failed: {done.error}",
         )
+        self.brain.live.write("done", "" if done.ok else (done.error or "failed"), lane=self.lane.name,
+                              seconds=round(took, 1), steps=self.tools, ok=bool(done.ok and not self.api_error),
+                              stopped=self.cancelled)
         final = "" if self.drop_until_tool else "".join(self.segment).strip()
         if self.cancelled or self.api_error:
             self._end_live()
@@ -390,7 +406,8 @@ class Brain:
         self.history: list[Said] = []
         self.seen: dict[str, int] = {}
         self.closing = False
-        self.calls = CallLog(config.data_dir / "calls")
+        self.live = LiveLog(config.data_dir / "live")
+        self.calls = CallLog(config.data_dir / "calls", live=self.live)
         self.earlier = ""
         self.resumed = False
         self._permissions: deque[tuple[Permission, Lane, asyncio.Task[None]]] = deque()
@@ -620,6 +637,7 @@ class Brain:
             self._turns_in_primary += 1
         runner = Runner(self, turn, acked=user_entry is not None)
         self.runners.add(runner)
+        self.live.write("job", words, lane=lane.name)
         self._keep_a_spare()
         return runner
 
@@ -985,6 +1003,7 @@ class Brain:
         timer = asyncio.create_task(self._permission_timeout(permission, lane))
         self._permissions.append((permission, lane, timer))
         log.info("%s: asking to %s", lane.name, permission.spoken())
+        self.live.write("ask", permission.spoken(), lane=lane.name)
         if len(self._permissions) == 1:
             await self._say(f"Quick check before I go on: {permission.spoken()}. Is that okay?", lane.name)
 

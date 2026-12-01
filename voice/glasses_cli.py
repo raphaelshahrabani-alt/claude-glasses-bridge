@@ -33,6 +33,7 @@ USAGE = """glasses: your Meta glasses assistant, on this PC
   glasses knowledge [name]    what the assistant knows about your businesses
   glasses sessions [sync | from <folder> | import <zip>]  your Claude Code sessions from this PC and the Mac, for it to search
   glasses autostart on|off    keep it always on: start at sign-in, restart it if it stops, never sleep
+  glasses live                a page with the conversation and every step of the work, as it happens (PC and phone)
   glasses improve             it goes over its calls, learns, and prepares fixes (schedule on|off: every night)
   glasses improve history | report | apply | undo   what it changed in itself, the last review, a fix, going back
   glasses update              get the newest version from GitHub (tested first; kept only if nothing breaks)
@@ -697,6 +698,46 @@ def noise_command(args: list[str], launcher: Launcher, run=subprocess.run, say=p
     return 0
 
 
+def live_command(args: list[str], launcher: Launcher, say=print, run=subprocess.run, open_page=None,
+                 tailscale=None) -> int:
+    """`glasses live`: open the live page here, and share it with your own devices through Tailscale."""
+    from livepage import PHONE_PORT, PORT, access_codes
+
+    codes = access_codes(launcher.visionclaw)
+    if not codes:
+        say("There's no access code yet, and the page needs one. Run: glasses setup")
+        return 1
+    if not launcher.info("voice"):
+        say("The voice program isn't running, and it's what shows the page. Run: glasses start")
+        return 1
+    say(f"On this PC: http://127.0.0.1:{PORT}")
+    if open_page is None:
+        import webbrowser
+
+        open_page = webbrowser.open
+    try:
+        open_page(f"http://127.0.0.1:{PORT}/#code={codes[0]}")  # signed in already; the code isn't printed
+    except Exception:  # noqa: BLE001
+        say("(Open that address in your browser; it asks for your access code.)")
+    if tailscale is None:
+        from pcdoctor import tailscale_address, tailscale_exe
+
+        info, exe = tailscale_address(), tailscale_exe() or "tailscale"
+    else:
+        info, exe = tailscale
+    if not info.get("installed") or info.get("state") != "Running" or not info.get("https"):
+        say("To see it on your phone too, set up Tailscale first: glasses phone")
+        return 0
+    shared = run([exe, "serve", "--bg", f"--https={PHONE_PORT}", f"http://127.0.0.1:{PORT}"], capture_output=True,
+                 text=True, timeout=90)
+    if shared.returncode != 0:
+        say("Couldn't share it with your phone: " + ((shared.stderr or shared.stdout or "").strip() or "no reason given"))
+        return 1
+    say(f"On your phone (with Tailscale on): {info['https']}:{PHONE_PORT}")
+    say("It asks for the access code you use in the Vision Claw app, once. Only your own devices can open it.")
+    return 0
+
+
 def phone(launcher: Launcher, say=print) -> int:
     from pcdoctor import tailscale_address, tailscale_exe
 
@@ -850,6 +891,8 @@ def main(argv: list[str]) -> int:
         return autostart(rest[:1] == ["on"])
     if command == "improve":
         return improve_command(rest, launcher)
+    if command == "live":
+        return live_command(rest, launcher)
     if command == "update":
         lock = _lock(launcher, SELF_LOCK)
         if lock is None:

@@ -173,6 +173,7 @@ def worker_env(data_dir: Path, visionclaw: Path, base: Mapping[str, str], projec
     if extra_dirs:
         env["GLASSES_ADD_DIRS"] = os.pathsep.join(extra_dirs)
     env["GLASSES_DATA_DIR"] = str(data_dir)
+    env["GLASSES_VISIONCLAW_DIR"] = str(visionclaw)  # the live page checks the phone app's access code
     env["PYTHONUTF8"] = "1"
     return env
 
